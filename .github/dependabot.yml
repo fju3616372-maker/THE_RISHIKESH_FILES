@@ -9,6 +9,9 @@ updates:
     schedule:
       interval: weekly
       day: monday
+    open-pull-requests-limit: 10
+    commit-message:
+      prefix: chore
     # Let releases age a week first: hijacked npm versions are usually
     # caught and unpublished within days
     cooldown:
@@ -24,6 +27,9 @@ updates:
     schedule:
       interval: weekly
       day: monday
+    open-pull-requests-limit: 5
+    commit-message:
+      prefix: ci
     cooldown:
       default-days: 7
     groups:
