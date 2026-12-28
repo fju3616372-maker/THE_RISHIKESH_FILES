@@ -2,7 +2,7 @@
  * Import entry point: Instagram-only parser supporting:
  *   - Full Instagram data export .zip archives (JSON or HTML format, Zip64 included)
  *   - Single-chat .zip archives (JSON or HTML)
- *   - Loose message_*.json or message_*.html files
+ *   - Loose message_*.json, message_*.html, or reported_conversations*.html files
  *   - Unzipped Instagram export folders (JSON/HTML + referenced media via relativePath)
  *
  * Every chat is normalized to:
@@ -18,7 +18,11 @@ import {
   normalizeMediaPath,
   collectMediaUris,
 } from './instagram.js';
-import { isInstagramHtmlExport, parseInstagramHtml } from './instagramHtml.js';
+import {
+  isInstagramHtmlExport,
+  parseInstagramHtmlExport,
+  parseInstagramIndexHtml,
+} from './instagramHtml.js';
 import { chatId, mimeFor } from './common.js';
 import { openZip } from './zip.js';
 
@@ -29,7 +33,9 @@ const NO_MESSAGES_IN_ZIP =
   'No Instagram messages found in this .zip. Make sure you included Messages (JSON or HTML format) when requesting your Instagram export.';
 
 const MESSAGE_JSON_RE = /(^|\/)message_\d+\.json$/i;
-const MESSAGE_HTML_RE = /(^|\/)message_\d+\.html?$/i;
+const MESSAGE_HTML_RE = /(^|\/)(message_\d+|reported_conversations(_\w+)?)\.html?$/i;
+const AI_THREAD_HTML_RE = /(^|\/)ai_conversations\/[^/]+\.html?$/i;
+const INDEX_HTML_RE = /(^|\/)(chats|ai_conversations)(_\w+)?\.html?$/i;
 const MESSAGES_PREFIX_RE = /(^|\/)(messages\/.*)$/i;
 const EXTERNAL_URL_RE = /^https?:\/\//i;
 
@@ -41,11 +47,12 @@ function safeDecodeUri(value) {
   }
 }
 
-/**
- * Indexes entries by normalized path, lowercase path, and suffix starting at
- * `messages/` so URIs resolve whether or not `your_instagram_activity/` or an
- * outer wrapper folder is present in the path.
- */
+function dirname(path) {
+  const norm = normalizeMediaPath(path);
+  const slash = norm.lastIndexOf('/');
+  return slash === -1 ? '' : norm.slice(0, slash);
+}
+
 function buildEntryIndex(entries) {
   const byPath = new Map();
   const byLower = new Map();
@@ -100,12 +107,6 @@ function findEntry(uri, index) {
   return null;
 }
 
-/**
- * Attaches only the media entries referenced by each chat's messages.
- * In a full Instagram export, most of the zip consists of posts, stories and
- * reels unrelated to DMs, so skipping unreferenced entries keeps memory usage
- * bounded.
- */
 async function attachReferencedMedia(chats, index, readBlob, onProgress) {
   const totalUris = chats.reduce((sum, c) => sum + collectMediaUris(c.messages).size, 0);
   let checked = 0;
@@ -136,7 +137,28 @@ async function attachReferencedMedia(chats, index, readBlob, onProgress) {
   }
 }
 
-async function readMessageExports(entries, format, onProgress) {
+function applyIndexTitles(exports, titleMap) {
+  if (titleMap.size === 0) return exports;
+  return exports.map((exp) => {
+    if (!exp._sourcePath) return exp;
+    const norm = normalizeMediaPath(exp._sourcePath).toLowerCase();
+    const folder = dirname(norm);
+    const betterTitle = titleMap.get(norm) || titleMap.get(folder);
+    return betterTitle ? { ...exp, title: betterTitle } : exp;
+  });
+}
+
+function registerIndexEntries(indexData, titleMap) {
+  for (const item of indexData.entries) {
+    const href = normalizeMediaPath(item.href).toLowerCase();
+    if (!href || !item.title) continue;
+    titleMap.set(href, item.title);
+    const folder = dirname(href);
+    if (folder) titleMap.set(folder, item.title);
+  }
+}
+
+async function readMessageExports(entries, format, onProgress, titleMap) {
   const exports = [];
   for (const [i, entry] of entries.entries()) {
     if (entries.length > 1 && (i === 0 || (i + 1) % 5 === 0 || i + 1 === entries.length)) {
@@ -149,22 +171,29 @@ async function readMessageExports(entries, format, onProgress) {
         if (isInstagramExport(data)) exports.push(data);
       } else {
         const html = await (await entry.blob('text/html')).text();
-        if (isInstagramHtmlExport(html)) {
-          const parsed = parseInstagramHtml(html, entry.name);
-          if (parsed.messages.length > 0) exports.push(parsed);
+        if (!isInstagramHtmlExport(html)) continue;
+
+        const parsedList = parseInstagramHtmlExport(html, entry.name);
+        if (parsedList.length > 0) {
+          for (const parsed of parsedList) {
+            exports.push({ ...parsed, _sourcePath: entry.name });
+          }
+        } else if (titleMap) {
+          const indexData = parseInstagramIndexHtml(html);
+          if (indexData.entries.length > 0) registerIndexEntries(indexData, titleMap);
         }
       }
     } catch {
       // Skip unrelated or malformed entries so one bad file doesn't fail the whole export
     }
   }
-  return exports;
+  return titleMap ? applyIndexTitles(exports, titleMap) : exports;
 }
 
-/**
- * Reads Instagram message_*.json or message_*.html files and their referenced
- * media from a zip archive (full account export or single-chat zip).
- */
+function indexOnlyMessage(indexData) {
+  return `This is an Instagram index file (${indexData.title} — ${indexData.entries.length} conversations listed). It only links to the chats, not the messages inside them. Upload your full Instagram .zip or the message_*.html files inside messages/inbox/ to view them.`;
+}
+
 async function readInstagramZip(fileName, blob, onProgress) {
   onProgress?.('Opening Instagram archive…');
   let entries;
@@ -178,9 +207,24 @@ async function readInstagramZip(fileName, blob, onProgress) {
     .filter((e) => !e.name.endsWith('/') && !e.name.includes('__MACOSX'))
     .map((e) => ({ ...e, name: normalizeMediaPath(e.name) }));
 
-  // Prefer JSON when both formats somehow exist in the same zip
+  // Read any chats.html / ai_conversations.html index first for clean titles
+  const titleMap = new Map();
+  let lastIndex = null;
+  for (const entry of files.filter((e) => INDEX_HTML_RE.test(e.name))) {
+    try {
+      const html = await (await entry.blob('text/html')).text();
+      const indexData = parseInstagramIndexHtml(html);
+      if (indexData.entries.length > 0) {
+        registerIndexEntries(indexData, titleMap);
+        lastIndex = indexData;
+      }
+    } catch {
+      // Ignore unreadable index files
+    }
+  }
+
   let jsonFiles = files.filter((e) => MESSAGE_JSON_RE.test(e.name));
-  let htmlFiles = files.filter((e) => MESSAGE_HTML_RE.test(e.name));
+  let htmlFiles = files.filter((e) => MESSAGE_HTML_RE.test(e.name) || AI_THREAD_HTML_RE.test(e.name));
 
   let usedFallback = false;
   if (jsonFiles.length === 0 && htmlFiles.length === 0) {
@@ -192,14 +236,15 @@ async function readInstagramZip(fileName, blob, onProgress) {
       jsonFiles = files.filter((e) => e.name.toLowerCase().endsWith('.json') && !e.name.includes('/'));
     }
     htmlFiles = files.filter(
-      (e) => /\.html?$/i.test(e.name) && /(^|\/)messages\//i.test(e.name),
+      (e) => /\.html?$/i.test(e.name) && /(^|\/)messages\//i.test(e.name) && !INDEX_HTML_RE.test(e.name),
     );
     if (htmlFiles.length === 0) {
-      htmlFiles = files.filter((e) => /\.html?$/i.test(e.name) && !e.name.includes('/'));
+      htmlFiles = files.filter((e) => /\.html?$/i.test(e.name) && !e.name.includes('/') && !INDEX_HTML_RE.test(e.name));
     }
   }
 
   if (jsonFiles.length === 0 && htmlFiles.length === 0) {
+    if (lastIndex) throw new Error(indexOnlyMessage(lastIndex));
     throw new Error(NO_MESSAGES_IN_ZIP);
   }
 
@@ -208,10 +253,11 @@ async function readInstagramZip(fileName, blob, onProgress) {
     exports = await readMessageExports(jsonFiles, 'json', onProgress);
   }
   if (exports.length === 0 && htmlFiles.length > 0) {
-    exports = await readMessageExports(htmlFiles, 'html', onProgress);
+    exports = await readMessageExports(htmlFiles, 'html', onProgress, titleMap);
   }
 
   if (exports.length === 0) {
+    if (lastIndex) throw new Error(indexOnlyMessage(lastIndex));
     throw new Error(usedFallback ? NOT_INSTAGRAM : NO_MESSAGES_IN_ZIP);
   }
 
@@ -228,6 +274,8 @@ export async function parseImport(files, { onProgress } = {}) {
   const instagram = [];
   const chats = [];
   const looseMediaEntries = [];
+  const titleMap = new Map();
+  let lastIndex = null;
   let sawZip = false;
   let sawChatFile = false;
 
@@ -271,12 +319,25 @@ export async function parseImport(files, { onProgress } = {}) {
     if (lower.endsWith('.html') || lower.endsWith('.htm')) {
       sawChatFile = true;
       const html = file.text ?? (await file.blob.text());
-      if (isInstagramHtmlExport(html)) {
-        const parsed = parseInstagramHtml(html, path);
-        if (parsed.messages.length > 0) instagram.push(parsed);
-        else if (files.length === 1) throw new Error('No messages found in the selected Instagram HTML file.');
+      if (!isInstagramHtmlExport(html)) {
+        if (files.length === 1) throw new Error(`${file.name}: ${NOT_INSTAGRAM}`);
+        continue;
+      }
+
+      const parsedList = parseInstagramHtmlExport(html, path);
+      if (parsedList.length > 0) {
+        for (const parsed of parsedList) {
+          instagram.push({ ...parsed, _sourcePath: path });
+        }
+        continue;
+      }
+
+      const indexData = parseInstagramIndexHtml(html);
+      if (indexData.entries.length > 0) {
+        registerIndexEntries(indexData, titleMap);
+        lastIndex = indexData;
       } else if (files.length === 1) {
-        throw new Error(`${file.name}: ${NOT_INSTAGRAM}`);
+        throw new Error('No messages found in the selected Instagram HTML file.');
       }
       continue;
     }
@@ -290,7 +351,8 @@ export async function parseImport(files, { onProgress } = {}) {
 
   if (instagram.length > 0) {
     onProgress?.('Parsing Instagram messages…');
-    const parsed = parseInstagram(instagram);
+    const titled = applyIndexTitles(instagram, titleMap);
+    const parsed = parseInstagram(titled);
     if (looseMediaEntries.length > 0) {
       const index = buildEntryIndex(looseMediaEntries);
       await attachReferencedMedia(
@@ -301,6 +363,8 @@ export async function parseImport(files, { onProgress } = {}) {
       );
     }
     chats.push(...parsed);
+  } else if (lastIndex && !sawZip) {
+    throw new Error(indexOnlyMessage(lastIndex));
   } else if (!sawZip && !sawChatFile) {
     throw new Error(NOT_INSTAGRAM);
   }
