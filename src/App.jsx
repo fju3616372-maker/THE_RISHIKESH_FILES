@@ -191,7 +191,17 @@ export default function App() {
   useEffect(() => {
     let cancelled = false;
     getVaultStatus()
-      .then((status) => !cancelled && setVault(status))
+      .then(async (status) => {
+        if (cancelled) return;
+        setVault(status);
+        if (status.unlocked) {
+          const [chats, estimate] = await Promise.all([listChats(), getStorageEstimate()]);
+          if (!cancelled) {
+            setLibrary(chats);
+            setStorage(estimate);
+          }
+        }
+      })
       .catch(() => !cancelled && setVault({ unavailable: true }));
     return () => {
       cancelled = true;
@@ -284,11 +294,16 @@ export default function App() {
     }
     if (vault?.unavailable) {
       keepInSession(chats);
-      setNotice("This browser doesn't allow saving here. Chats are kept for this session only.");
-    } else if (isUnlocked()) {
-      await commitChats(chats);
+      setNotice(
+        nextFeed.length > 0
+          ? `Loaded ${chats.length} ${chats.length === 1 ? 'chat' : 'chats'} and ${nextFeed.length} feed items for this session.`
+          : "This browser doesn't allow saving here. Chats are kept for this session only.",
+      );
     } else {
-      setPendingChats(chats);
+      await commitChats(chats);
+      if (nextFeed.length > 0) {
+        setNotice(`Imported ${chats.length} ${chats.length === 1 ? 'chat' : 'chats'} and ${nextFeed.length} feed media items.`);
+      }
     }
   }, [vault, keepInSession, commitChats, setInstaUi]);
 

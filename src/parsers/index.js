@@ -23,7 +23,12 @@ import {
   parseInstagramHtmlExport,
   parseInstagramIndexHtml,
 } from './instagramHtml.js';
-import { isCompiledBundle, parseCompiledBundle } from '../utils/bundleFormat.js';
+import {
+  isCompiledBundle,
+  parseCompiledBundle,
+  peekIsCompiledBundle,
+  parseCompiledBundleFromBlob,
+} from '../utils/bundleFormat.js';
 import { chatId, mimeFor } from './common.js';
 import { openZip } from './zip.js';
 
@@ -408,6 +413,25 @@ export async function parseImportBundle(files, { onProgress } = {}) {
 
     if (lower.endsWith('.json')) {
       sawChatFile = true;
+      if (!file.text && file.blob && await peekIsCompiledBundle(file.blob)) {
+        try {
+          const bundle = await parseCompiledBundleFromBlob(file.blob, onProgress);
+          if (bundle) {
+            sawCompiled = true;
+            chats.push(...bundle.chats);
+            feedMedia.push(...bundle.feedMedia);
+            feedTotalCount += bundle.feedMedia.length;
+            registerChatMediaPaths(bundle.chats, usedChatMediaNames);
+            continue;
+          }
+        } catch (err) {
+          if (files.length === 1) {
+            throw new Error(`${file.name}: ${err?.message || 'invalid compiled JSON bundle.'}`, { cause: err });
+          }
+          continue;
+        }
+      }
+
       const text = file.text ?? (await file.blob.text());
       let data;
       try {
@@ -419,6 +443,7 @@ export async function parseImportBundle(files, { onProgress } = {}) {
 
       if (isCompiledBundle(data)) {
         sawCompiled = true;
+        onProgress?.('Decoding compiled THE_RISHIKESH_FILES bundle…');
         const bundle = parseCompiledBundle(data);
         chats.push(...bundle.chats);
         feedMedia.push(...bundle.feedMedia);

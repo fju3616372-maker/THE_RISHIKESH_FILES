@@ -58,6 +58,18 @@ function isNormalizedChat(obj) {
     && !('timestamp_ms' in sample);
 }
 
+function hasCompiledFormatTag(obj) {
+  return typeof obj?.format === 'string' && obj.format.toLowerCase() === BUNDLE_FORMAT;
+}
+
+function isFeedItemLike(obj) {
+  return Boolean(
+    obj
+    && typeof obj === 'object'
+    && (typeof obj.name === 'string' || typeof obj.dataUrl === 'string' || obj.blob instanceof Blob),
+  );
+}
+
 /**
  * Detects whether parsed JSON is a compiled THE_RISHIKESH_FILES bundle or a
  * normalized chat array/object exported by this app.
@@ -68,8 +80,36 @@ export function isCompiledBundle(data) {
     return data.length > 0 && data.every((item) => isNormalizedChat(item));
   }
   if (typeof data !== 'object') return false;
-  if (data.format === BUNDLE_FORMAT && Array.isArray(data.chats)) return true;
+  if (hasCompiledFormatTag(data) && (Array.isArray(data.chats) || Array.isArray(data.feedMedia))) {
+    return true;
+  }
+  if (Array.isArray(data.chats)) {
+    const hasNormalizedChats = data.chats.length > 0 && data.chats.every((item) => isNormalizedChat(item));
+    const hasFeed = Array.isArray(data.feedMedia) && data.feedMedia.length > 0 && data.feedMedia.every(isFeedItemLike);
+    if (hasNormalizedChats || hasFeed) return true;
+  }
+  if (Array.isArray(data.feedMedia) && data.feedMedia.length > 0 && data.feedMedia.every(isFeedItemLike)) {
+    return true;
+  }
   return isNormalizedChat(data);
+}
+
+/**
+ * Fast header sniff on the first 8 KB of a JSON Blob so huge 500MB+ compiled
+ * bundles are detected immediately without calling blob.text().
+ */
+export async function peekIsCompiledBundle(blob) {
+  if (!blob || typeof blob.slice !== 'function') return false;
+  try {
+    const head = await blob.slice(0, 8192).text();
+    const trimmed = head.trimStart();
+    if (!trimmed.startsWith('{')) return false;
+    if (/"format"\s*:\s*"the_rishikesh_files"/i.test(trimmed)) return true;
+    if (/"feedMedia"\s*:\s*\[/.test(trimmed) && /"chats"\s*:\s*\[/.test(trimmed)) return true;
+    return false;
+  } catch {
+    return false;
+  }
 }
 
 /**
@@ -89,7 +129,8 @@ export function dataUrlToBlob(dataUrl, fallbackMime = 'application/octet-stream'
 
   try {
     if (isBase64) {
-      const binary = atob(payload);
+      const compact = /\s/.test(payload) ? payload.replace(/\s+/g, '') : payload;
+      const binary = atob(compact);
       const bytes = new Uint8Array(binary.length);
       for (let i = 0; i < binary.length; i++) {
         bytes[i] = binary.charCodeAt(i);
@@ -116,8 +157,9 @@ export async function blobToDataUrl(blob) {
   return `data:${mime};base64,${btoa(binary)}`;
 }
 
-function normalizeCompiledMessage(msg) {
+function normalizeCompiledMessage(msg, idx) {
   return {
+    id: Number.isFinite(msg.id) ? msg.id : idx,
     sender: typeof msg.sender === 'string' ? msg.sender : '',
     timestamp: Number.isFinite(msg.timestamp) ? msg.timestamp : 0,
     content: typeof msg.content === 'string' ? msg.content : '',
@@ -141,13 +183,14 @@ function normalizeCompiledMedia(list) {
   const items = [];
   for (const entry of list) {
     if (!entry || typeof entry.name !== 'string' || !entry.name) continue;
+    const { blob: entryBlob, dataUrl, type: entryType } = entry;
     const name = normalizeMediaPath(entry.name);
-    const mime = entry.type || mimeFor(name);
+    const mime = entryType || mimeFor(name);
     let blob = null;
-    if (entry.blob instanceof Blob) {
-      blob = entry.blob;
-    } else if (typeof entry.dataUrl === 'string') {
-      blob = dataUrlToBlob(entry.dataUrl, mime);
+    if (entryBlob instanceof Blob) {
+      blob = entryBlob;
+    } else if (typeof dataUrl === 'string') {
+      blob = dataUrlToBlob(dataUrl, mime);
     }
     if (blob) items.push({ name, blob });
   }
@@ -182,6 +225,27 @@ function normalizeCompiledFeed(list) {
   return items;
 }
 
+function normalizeCompiledChatObject(c) {
+  if (!c || !Array.isArray(c.messages) || c.messages.length === 0) return null;
+  const messages = c.messages.map((m, idx) => normalizeCompiledMessage(m, idx));
+  const participants = Array.isArray(c.participants) && c.participants.length > 0
+    ? c.participants
+    : [...new Set(messages.map((m) => m.sender).filter(Boolean))];
+  const title = typeof c.title === 'string' && c.title ? c.title : participants.join(', ');
+  const you = typeof c.you === 'string' && c.you ? c.you : (participants[0] || '');
+  const normalized = {
+    platform: typeof c.platform === 'string' ? c.platform : 'instagram',
+    title,
+    participants,
+    you,
+    youConfident: Boolean(c.youConfident),
+    messages,
+    media: normalizeCompiledMedia(c.media),
+  };
+  normalized.id = typeof c.id === 'string' && c.id ? c.id : chatId(normalized);
+  return normalized;
+}
+
 /**
  * Parses a compiled THE_RISHIKESH_FILES bundle (or legacy chat array/object)
  * into `{ chats, feedMedia, label }`.
@@ -193,41 +257,204 @@ export function parseCompiledBundle(data) {
 
   if (Array.isArray(data)) {
     rawChats = data;
-  } else if (data && data.format === BUNDLE_FORMAT && Array.isArray(data.chats)) {
-    rawChats = data.chats;
+  } else if (data && typeof data === 'object' && (hasCompiledFormatTag(data) || Array.isArray(data.chats) || Array.isArray(data.feedMedia))) {
+    rawChats = Array.isArray(data.chats) ? data.chats : [];
     rawFeed = Array.isArray(data.feedMedia) ? data.feedMedia : [];
     label = typeof data.label === 'string' ? data.label : '';
   } else if (data && isNormalizedChat(data)) {
     rawChats = [data];
   }
 
-  const chats = rawChats
-    .filter((c) => c && Array.isArray(c.messages) && c.messages.length > 0)
-    .map((c) => {
-      const messages = c.messages.map((m) => normalizeCompiledMessage(m));
-      const participants = Array.isArray(c.participants) && c.participants.length > 0
-        ? c.participants
-        : [...new Set(messages.map((m) => m.sender).filter(Boolean))];
-      const title = typeof c.title === 'string' && c.title ? c.title : participants.join(', ');
-      const you = typeof c.you === 'string' && c.you ? c.you : (participants[0] || '');
-      const normalized = {
-        platform: typeof c.platform === 'string' ? c.platform : 'instagram',
-        title,
-        participants,
-        you,
-        youConfident: Boolean(c.youConfident),
-        messages,
-        media: normalizeCompiledMedia(c.media),
-      };
-      normalized.id = typeof c.id === 'string' && c.id ? c.id : chatId(normalized);
-      return normalized;
-    });
+  const chats = rawChats.map(normalizeCompiledChatObject).filter(Boolean);
 
   return {
     label,
     chats,
     feedMedia: normalizeCompiledFeed(rawFeed),
   };
+}
+
+const STREAM_PARSE_THRESHOLD_BYTES = 64 * 1024 * 1024;
+
+/**
+ * Streams a large compiled THE_RISHIKESH_FILES JSON Blob array-element by
+ * array-element so 500MB+ single-file exports import completely without
+ * hitting V8's maximum string length.
+ */
+async function streamCompiledBundleBlob(blob, onProgress) {
+  const reader = blob.stream().getReader();
+  const decoder = new TextDecoder();
+  const totalBytes = blob.size || 0;
+  let bytesRead = 0;
+
+  let section = null; // null | 'chats' | 'feedMedia'
+  let inString = false;
+  let escaped = false;
+  let depth = 0;
+  let arrayDepth = 0;
+  let objStart = -1;
+  let objParts = [];
+  let keyWindow = '';
+  let lastProgressAt = 0;
+
+  const chats = [];
+  const feedMedia = [];
+  let label = '';
+
+  const report = (force = false) => {
+    const now = Date.now();
+    if (!force && now - lastProgressAt < 120) return;
+    lastProgressAt = now;
+    const pct = totalBytes > 0 ? Math.min(99, Math.round((bytesRead / totalBytes) * 100)) : 0;
+    onProgress?.(
+      `Importing compiled bundle (${pct}%) · ${chats.length} chats · ${feedMedia.length} feed items…`,
+    );
+  };
+
+  const handleCompletedObject = (rawText) => {
+    let parsed;
+    try {
+      parsed = JSON.parse(rawText);
+    } catch {
+      return;
+    }
+    if (section === 'chats') {
+      const normalized = normalizeCompiledChatObject(parsed);
+      if (normalized) chats.push(normalized);
+    } else if (section === 'feedMedia') {
+      const [item] = normalizeCompiledFeed([parsed]);
+      if (item) feedMedia.push(item);
+    }
+  };
+
+  const scanChunk = (chunk, isLast) => {
+    const len = chunk.length;
+    if (objStart === 0 && depth > 0) {
+      // Continuing an object across chunk boundary
+      objStart = 0;
+    } else {
+      objStart = -1;
+    }
+
+    for (let i = 0; i < len; i++) {
+      const ch = chunk[i];
+
+      if (inString) {
+        if (section === null && depth === 0) {
+          keyWindow = `${keyWindow}${ch}`.slice(-64);
+        }
+        if (escaped) {
+          escaped = false;
+        } else if (ch === '\\') {
+          escaped = true;
+        } else if (ch === '"') {
+          inString = false;
+          if (section === null && depth === 0 && !label) {
+            const lm = keyWindow.match(/"label"\s*:\s*"([^"]*)"$/);
+            if (lm) label = lm[1];
+          }
+        }
+        continue;
+      }
+
+      if (ch === '"') {
+        inString = true;
+        if (section === null && depth === 0) {
+          keyWindow = `${keyWindow}${ch}`.slice(-64);
+        }
+        continue;
+      }
+
+      if (section === null) {
+        keyWindow = `${keyWindow}${ch}`.slice(-64);
+        if (ch === '[') {
+          if (/"chats"\s*:\s*\[$/.test(keyWindow)) {
+            section = 'chats';
+            arrayDepth = 1;
+            keyWindow = '';
+          } else if (/"feedMedia"\s*:\s*\[$/.test(keyWindow)) {
+            section = 'feedMedia';
+            arrayDepth = 1;
+            keyWindow = '';
+          }
+        }
+        continue;
+      }
+
+      if (depth === 0) {
+        if (ch === '{') {
+          depth = 1;
+          objStart = i;
+          objParts = [];
+        } else if (ch === ']') {
+          arrayDepth -= 1;
+          if (arrayDepth === 0) {
+            section = null;
+            keyWindow = '';
+          }
+        }
+        continue;
+      }
+
+      if (ch === '{') {
+        depth += 1;
+      } else if (ch === '}') {
+        depth -= 1;
+        if (depth === 0) {
+          const slice = chunk.slice(objStart, i + 1);
+          objParts.push(slice);
+          const rawObj = objParts.join('');
+          objParts = [];
+          objStart = -1;
+          handleCompletedObject(rawObj);
+        }
+      }
+    }
+
+    if (depth > 0 && objStart >= 0) {
+      objParts.push(chunk.slice(objStart));
+      objStart = 0;
+    }
+
+    if (isLast && depth > 0 && objParts.length > 0) {
+      objParts = [];
+      objStart = -1;
+    }
+  };
+
+  let streamDone = false;
+  while (!streamDone) {
+    const { done, value } = await reader.read();
+    if (done) {
+      streamDone = true;
+      const tail = decoder.decode();
+      if (tail) scanChunk(tail, true);
+    } else {
+      bytesRead += value.byteLength;
+      const text = decoder.decode(value, { stream: true });
+      scanChunk(text, false);
+      report(false);
+    }
+  }
+
+  report(true);
+  return { label, chats, feedMedia };
+}
+
+/**
+ * Parses a compiled bundle from a Blob, automatically streaming files >= 64 MB
+ * so huge single-file JSON backups import completely without running out of memory.
+ */
+export async function parseCompiledBundleFromBlob(blob, onProgress) {
+  onProgress?.('Detected compiled THE_RISHIKESH_FILES bundle…');
+  if (blob.size >= STREAM_PARSE_THRESHOLD_BYTES && typeof blob.stream === 'function') {
+    return streamCompiledBundleBlob(blob, onProgress);
+  }
+  const text = await blob.text();
+  const data = JSON.parse(text);
+  if (!isCompiledBundle(data)) return null;
+  onProgress?.('Decoding compiled chats and media…');
+  return parseCompiledBundle(data);
 }
 
 function collectAllowedMediaNames(messages) {
