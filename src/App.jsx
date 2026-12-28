@@ -5,8 +5,11 @@ import Library from './components/Library.jsx';
 import VaultPanel from './components/VaultPanel.jsx';
 import ReimportPanel from './components/ReimportPanel.jsx';
 import ThemePicker from './components/ThemePicker.jsx';
+import InstaWebLayout from './components/InstaWebLayout.jsx';
+import ExportJsonModal from './components/ExportJsonModal.jsx';
 import ParseWorker from './workers/parseWorker.js?worker&inline';
 import { findSavedMatch, copyId, copyTitle } from './utils/library.js';
+import { EXAMPLE_CHATS } from './data/exampleChats.js';
 import {
   getVaultStatus,
   createVault,
@@ -24,8 +27,8 @@ import {
   getStorageEstimate,
 } from './storage/db.js';
 
-function memoryMediaSource(media) {
-  const map = new Map(media.map((m) => [m.name, m.blob]));
+function memoryMediaSource(media = []) {
+  const map = new Map((media || []).map((m) => [m.name, m.blob]));
   return {
     has: (name) => map.has(name),
     get: (name) => Promise.resolve(map.get(name) ?? null),
@@ -59,7 +62,7 @@ export default function App() {
   const [active, setActive] = useState(null); // { meta, messages, media, saved }
   const [vault, setVault] = useState(null); // { exists, unlocked, legacyChats } | { unavailable: true }
   const [library, setLibrary] = useState([]); // saved chat metadata (when unlocked)
-  const [sessionChats, setSessionChats] = useState([]); // unsaved, this tab only
+  const [sessionChats, setSessionChats] = useState(EXAMPLE_CHATS); // preloaded with 0.json example chat
   const [pendingChats, setPendingChats] = useState(null); // parsed, waiting for passphrase
   const [reimport, setReimport] = useState(null); // { key, items: [{ chat, match }], saved }
   const [storage, setStorage] = useState(null);
@@ -69,6 +72,8 @@ export default function App() {
   const [showTimestamps, setShowTimestamps] = useState(false);
   const [invertedView, setInvertedView] = useState(false);
   const [searchOpen, setSearchOpen] = useState(false);
+  const [instaUiMode, setInstaUiMode] = useState(true); // Default to authentic Instagram Web UI mode!
+  const [exportModalOpen, setExportModalOpen] = useState(false);
   const workerRef = useRef(null);
 
   const refreshLibrary = useCallback(async () => {
@@ -87,7 +92,6 @@ export default function App() {
     }
   }, []);
 
-  // Check the vault once on startup (it's always locked after a reload)
   useEffect(() => {
     let cancelled = false;
     getVaultStatus()
@@ -102,14 +106,12 @@ export default function App() {
     setActive({ meta: chatMeta(chat), messages: chat.messages, media: memoryMediaSource(chat.media), saved });
   }, []);
 
-  /** Keeps chats for this tab only (no passphrase, or storage unavailable). */
   const keepInSession = useCallback((chats) => {
     setSessionChats((prev) => [...chats, ...prev.filter((c) => !chats.some((n) => n.id === c.id))]);
     if (chats.length === 1) openInMemory(chats[0], false);
     else setNotice(`Imported ${chats.length} chats for this session. Pick one below.`);
   }, [openInMemory]);
 
-  /** Encrypts and saves parsed chats; requires an unlocked vault. */
   const saveChats = useCallback(async (chats) => {
     const unsaved = [];
     for (const [n, chat] of chats.entries()) {
@@ -119,7 +121,6 @@ export default function App() {
         const saved = await saveChat(chat, {
           onProgress: (done, total) => total > 0 && setBusy(`${label}… ${Math.round((done / total) * 100)}%`),
         });
-        // Keep a previously chosen "you" when re-importing
         chat.you = saved.you;
         chat.youConfident = saved.youConfident;
       } catch {
@@ -131,14 +132,13 @@ export default function App() {
 
     if (unsaved.length > 0) {
       keepInSession(unsaved);
-      setNotice("Couldn't save to this browser's storage (private mode or storage full). The chat is shown but won't be kept after you leave.");
+      setNotice("Couldn't save to this browser's storage. The chat is shown for this session.");
       return;
     }
     if (chats.length === 1) openInMemory(chats[0], true);
-    else setNotice(`Imported ${chats.length} chats. Pick one below.`);
+    else setNotice(`Imported ${chats.length} chats.`);
   }, [refreshLibrary, keepInSession, openInMemory]);
 
-  /** Saves parsed chats, first asking what to do with ones already saved. */
   const commitChats = useCallback(async (chats) => {
     const saved = await listChats().catch(() => []);
     const items = chats.map((chat) => ({ chat, match: findSavedMatch(chat, saved) }));
@@ -177,11 +177,10 @@ export default function App() {
     setBusy(null);
     if (vault?.unavailable) {
       keepInSession(chats);
-      setNotice("This browser doesn't allow saving here (private mode?). Chats are kept for this session only.");
+      setNotice("Session only storage.");
     } else if (isUnlocked()) {
       await commitChats(chats);
     } else {
-      // Ask for the passphrase first; the user can also skip saving
       setPendingChats(chats);
     }
   }, [vault, keepInSession, commitChats]);
@@ -192,7 +191,6 @@ export default function App() {
     setReimport(null);
     setBusy('Reading and parsing…');
 
-    // Terminate any previous worker
     workerRef.current?.terminate();
     const worker = new ParseWorker();
     workerRef.current = worker;
@@ -221,8 +219,6 @@ export default function App() {
       workerRef.current = null;
     };
 
-    // Files are passed by reference; the worker reads them (zips entry by
-    // entry), so large exports are never copied whole into memory here
     worker.postMessage({
       files: files.map((file) => ({
         name: file.name,
@@ -240,10 +236,8 @@ export default function App() {
         await createVault(passphrase);
       }
     } catch (err) {
-      // Unlocking can succeed and a later step fail (encrypting chats saved
-      // by an earlier version, e.g. with storage full): carry on unlocked
-      if (!isUnlocked()) return err.message || 'Could not open encrypted storage.';
-      setError(`Unlocked, but chats saved by an earlier version couldn't be encrypted: ${err.message}`);
+      if (!isUnlocked()) return err.message || 'Could not open storage.';
+      setError(`Storage error: ${err.message}`);
     }
 
     const pending = pendingChats;
@@ -270,7 +264,7 @@ export default function App() {
   const handleEraseVault = useCallback(async () => {
     try {
       await resetVault();
-      setNotice('Saved chats and passphrase erased.');
+      setNotice('Storage erased.');
     } catch {
       setError('Failed to erase storage.');
     }
@@ -290,7 +284,7 @@ export default function App() {
     try {
       const loaded = await loadChat(id);
       if (!loaded) {
-        setError('That chat could not be found in storage.');
+        setError('Chat not found.');
         refreshLibrary();
         return;
       }
@@ -301,7 +295,7 @@ export default function App() {
         saved: true,
       });
     } catch {
-      setError('Failed to open the saved chat.');
+      setError('Failed to open chat.');
     }
   }, [sessionChats, openInMemory, refreshLibrary]);
 
@@ -310,7 +304,7 @@ export default function App() {
       setSessionChats((prev) => prev.filter((c) => c.id !== id));
       return;
     }
-    await deleteChat(id).catch(() => setError('Failed to delete the chat.'));
+    await deleteChat(id).catch(() => setError('Failed to delete chat.'));
     refreshLibrary();
   }, [sessionChats, refreshLibrary]);
 
@@ -348,7 +342,58 @@ export default function App() {
     setInvertedView((v) => !v);
   }, []);
 
-  // Upload / landing screen
+  const allChatsList = [
+    ...sessionChats.map((c) => ({ ...chatMeta(c), unsessed: true })),
+    ...library,
+  ];
+
+  // If Insta UI mode is enabled and we are on desktop/mobile inbox
+  if (instaUiMode) {
+    if (active) {
+      return (
+        <>
+          <InstaWebLayout
+            activeChat={active}
+            chatsList={allChatsList}
+            onSelectChat={(id) => handleOpen(id)}
+            onBackToLibrary={handleBack}
+            onExportJson={() => setExportModalOpen(true)}
+            showTimestamps={showTimestamps}
+            onToggleTimestamps={toggleTimestamps}
+          />
+          {exportModalOpen && (
+            <ExportJsonModal
+              chats={[active, ...sessionChats]}
+              onClose={() => setExportModalOpen(false)}
+            />
+          )}
+        </>
+      );
+    }
+
+    // When no chat is active in Insta UI mode, show inbox with first example chat or dropzone
+    return (
+      <div className="h-full w-full bg-ig-bg">
+        <InstaWebLayout
+          activeChat={sessionChats[0] ? { meta: chatMeta(sessionChats[0]), messages: sessionChats[0].messages, media: memoryMediaSource(sessionChats[0].media), saved: false } : null}
+          chatsList={allChatsList}
+          onSelectChat={(id) => handleOpen(id)}
+          onBackToLibrary={() => setActive(null)}
+          onExportJson={() => setExportModalOpen(true)}
+          showTimestamps={showTimestamps}
+          onToggleTimestamps={toggleTimestamps}
+        />
+        {exportModalOpen && (
+          <ExportJsonModal
+            chats={sessionChats}
+            onClose={() => setExportModalOpen(false)}
+          />
+        )}
+      </div>
+    );
+  }
+
+  // Standard Landing / Chat screen fallback when Insta UI toggle is OFF
   if (!active) {
     const libraryChats = [
       ...sessionChats.map((c) => ({ ...chatMeta(c), unsaved: true })),
@@ -383,7 +428,17 @@ export default function App() {
           busy={busy}
           notice={notice}
           compact={Boolean(vaultPanel || reimport || libraryChats.length > 0)}
-          headerActions={<ThemePicker />}
+          headerActions={
+            <div className="flex items-center gap-2">
+              <button
+                onClick={() => setInstaUiMode(true)}
+                className="rounded-lg bg-accent/20 px-3 py-1.5 text-xs font-semibold text-accent hover:bg-accent/35 transition-colors"
+              >
+                Insta UI: ON
+              </button>
+              <ThemePicker />
+            </div>
+          }
         >
           {vaultPanel}
           {reimport && (
