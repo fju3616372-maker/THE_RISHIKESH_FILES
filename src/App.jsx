@@ -198,7 +198,11 @@ export default function App() {
     workerRef.current = worker;
 
     worker.onmessage = (evt) => {
-      const { chats, error: parseError } = evt.data;
+      const { progress, chats, error: parseError } = evt.data;
+      if (progress) {
+        setBusy(progress);
+        return;
+      }
       worker.terminate();
       workerRef.current = null;
 
@@ -219,7 +223,13 @@ export default function App() {
 
     // Files are passed by reference; the worker reads them (zips entry by
     // entry), so large exports are never copied whole into memory here
-    worker.postMessage({ files: files.map((file) => ({ name: file.name, blob: file })) });
+    worker.postMessage({
+      files: files.map((file) => ({
+        name: file.name,
+        relativePath: file.relativePath || file.webkitRelativePath || '',
+        blob: file,
+      })),
+    });
   }, [handleParsed]);
 
   const handleVaultSubmit = useCallback(async (passphrase) => {

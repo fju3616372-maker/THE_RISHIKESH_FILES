@@ -1,113 +1,269 @@
 /**
- * Import entry point: detects each file's platform and dispatches to the
- * right parser.
- *
- * Supports:
- *   - Instagram JSON exports (message_*.json, possibly several per thread)
- *   - Snapchat JSON exports (chat_history.json, many conversations)
- *   - WhatsApp "Export chat" .txt, or the .zip that bundles media
+ * Import entry point: Instagram-only parser supporting:
+ *   - Full Instagram data export .zip archives (JSON format, Zip64 included)
+ *   - Single-chat .zip archives
+ *   - Loose message_*.json files (multiple threads or split files)
+ *   - Unzipped Instagram export folders (JSON + referenced media via relativePath)
  *
  * Every chat is normalized to:
  *   { id, title, platform, participants, you, youConfident, messages, media }
- * where `media` is an array of { name, blob } (WhatsApp zips only).
+ * where `media` is an array of { name, blob } containing only media referenced
+ * by that chat's messages.
  */
 
-import { isInstagramExport, parseInstagram } from './instagram.js';
-import { isSnapchatExport, parseSnapchat } from './snapchat.js';
-import { looksLikeWhatsApp, parseWhatsApp, titleFromFilename } from './whatsapp.js';
+import {
+  isInstagramExport,
+  parseInstagram,
+  fixEncoding,
+  normalizeMediaPath,
+  collectMediaUris,
+} from './instagram.js';
 import { chatId, mimeFor } from './common.js';
 import { openZip } from './zip.js';
 
-const UNRECOGNIZED =
-  'Unrecognized file format. Upload an Instagram (message_*.json), Snapchat (chat_history.json) or WhatsApp (.txt / .zip) export.';
+const NOT_INSTAGRAM =
+  "This doesn't look like an Instagram export. Upload the downloaded Instagram .zip (JSON format) or message_*.json files.";
+
+const HTML_EXPORT =
+  'This Instagram export is in HTML format. When downloading your data from Instagram, choose JSON format instead of HTML.';
+
+const NO_MESSAGES_IN_ZIP =
+  'No Instagram messages found in this .zip. Make sure you included Messages in JSON format when requesting your Instagram export.';
+
+const MESSAGE_JSON_RE = /(^|\/)message_\d+\.json$/i;
+const MESSAGE_HTML_RE = /(^|\/)message_\d+\.html$/i;
+const MESSAGES_PREFIX_RE = /(^|\/)(messages\/.*)$/i;
+const EXTERNAL_URL_RE = /^https?:\/\//i;
 
 /**
- * Unpacks a WhatsApp export zip into its chat text and media blobs.
- * Entries are read one at a time, so memory stays bounded for huge exports.
+ * Indexes entries by normalized path, lowercase path, and suffix starting at
+ * `messages/` so URIs resolve whether or not `your_instagram_activity/` is
+ * present in the path.
  */
-async function readWhatsAppZip(name, blob) {
+function buildEntryIndex(entries) {
+  const byPath = new Map();
+  const byLower = new Map();
+  const byMessagesSuffix = new Map();
+
+  for (const entry of entries) {
+    const norm = normalizeMediaPath(entry.name);
+    if (!norm) continue;
+    byPath.set(norm, entry);
+    byLower.set(norm.toLowerCase(), entry);
+
+    const suffix = norm.match(MESSAGES_PREFIX_RE);
+    if (suffix) {
+      const key = suffix[2].toLowerCase();
+      if (!byMessagesSuffix.has(key)) byMessagesSuffix.set(key, entry);
+    }
+  }
+
+  return { byPath, byLower, byMessagesSuffix };
+}
+
+function findEntry(uri, index) {
+  const candidates = [uri];
+  const fixed = fixEncoding(uri);
+  if (fixed !== uri) candidates.push(fixed);
+
+  for (const candidate of candidates) {
+    const norm = normalizeMediaPath(candidate);
+    if (!norm) continue;
+
+    const exact = index.byPath.get(norm);
+    if (exact) return exact;
+
+    const lower = index.byLower.get(norm.toLowerCase());
+    if (lower) return lower;
+
+    const suffix = norm.match(MESSAGES_PREFIX_RE);
+    if (suffix) {
+      const matched = index.byMessagesSuffix.get(suffix[2].toLowerCase());
+      if (matched) return matched;
+    }
+  }
+
+  return null;
+}
+
+/**
+ * Attaches only the media entries referenced by each chat's messages.
+ * In a full Instagram export, most of the zip consists of posts, stories and
+ * reels unrelated to DMs, so skipping unreferenced entries keeps memory usage
+ * bounded.
+ */
+async function attachReferencedMedia(chats, index, readBlob, onProgress) {
+  const totalUris = chats.reduce((sum, c) => sum + collectMediaUris(c.messages).size, 0);
+  let checked = 0;
+
+  for (const chat of chats) {
+    const uris = collectMediaUris(chat.messages);
+    const media = [];
+
+    for (const uri of uris) {
+      checked++;
+      if (checked % 50 === 0) {
+        onProgress?.(`Linking media (${checked} / ${totalUris})…`);
+      }
+      if (EXTERNAL_URL_RE.test(uri)) continue;
+
+      const entry = findEntry(uri, index);
+      if (!entry) continue;
+
+      try {
+        const blob = await readBlob(entry, mimeFor(uri));
+        if (blob) media.push({ name: uri, blob });
+      } catch {
+        // Unreadable attachment (encrypted or unsupported method): leave placeholder
+      }
+    }
+
+    chat.media = media;
+  }
+}
+
+/**
+ * Reads Instagram message_*.json files and their referenced media from a zip
+ * archive (full account export or single-chat zip).
+ */
+async function readInstagramZip(fileName, blob, onProgress) {
+  onProgress?.('Opening Instagram archive…');
   let entries;
   try {
     entries = await openZip(blob);
   } catch (err) {
-    throw new Error(`${name}: ${err.message}.`, { cause: err });
-  }
-  const files = entries.filter((e) => !e.name.endsWith('/') && !e.name.includes('__MACOSX'));
-
-  const chatFile =
-    files.find((e) => /(^|\/)(_chat|WhatsApp Chat.*)\.txt$/i.test(e.name)) ||
-    files.find((e) => e.name.toLowerCase().endsWith('.txt'));
-  if (!chatFile) {
-    throw new Error(`${name}: no chat .txt file found inside the zip.`);
+    throw new Error(`${fileName}: ${err.message}.`, { cause: err });
   }
 
-  const text = await (await chatFile.blob()).text();
-  const media = [];
-  for (const entry of files) {
-    if (entry === chatFile) continue;
-    const base = entry.name.replace(/^.*\//, '');
-    try {
-      media.push({ name: base, blob: await entry.blob(mimeFor(base)) });
-    } catch {
-      // Unreadable attachment (encrypted, unsupported method): the message
-      // still shows, with a placeholder instead of the file
+  const files = entries
+    .filter((e) => !e.name.endsWith('/') && !e.name.includes('__MACOSX'))
+    .map((e) => ({ ...e, name: normalizeMediaPath(e.name) }));
+
+  let messageFiles = files.filter((e) => MESSAGE_JSON_RE.test(e.name));
+  const usedFallback = messageFiles.length === 0;
+  if (usedFallback) {
+    // Fallback for renamed message JSONs inside a messages/ folder (or root)
+    messageFiles = files.filter(
+      (e) => e.name.toLowerCase().endsWith('.json') && /(^|\/)messages\//i.test(e.name),
+    );
+    if (messageFiles.length === 0) {
+      messageFiles = files.filter((e) => e.name.toLowerCase().endsWith('.json') && !e.name.includes('/'));
     }
   }
 
-  return { text, media };
+  if (messageFiles.length === 0) {
+    if (files.some((e) => MESSAGE_HTML_RE.test(e.name))) {
+      throw new Error(HTML_EXPORT);
+    }
+    throw new Error(NO_MESSAGES_IN_ZIP);
+  }
+
+  const exports = [];
+  for (const [i, entry] of messageFiles.entries()) {
+    if (messageFiles.length > 1 && (i === 0 || (i + 1) % 5 === 0 || i + 1 === messageFiles.length)) {
+      onProgress?.(`Reading chats (${i + 1} / ${messageFiles.length})…`);
+    }
+    try {
+      const text = await (await entry.blob('application/json')).text();
+      const data = JSON.parse(text);
+      if (isInstagramExport(data)) exports.push(data);
+    } catch {
+      // Skip unrelated or malformed JSON entries so one bad file doesn't fail the whole export
+    }
+  }
+
+  if (exports.length === 0) {
+    if (files.some((e) => MESSAGE_HTML_RE.test(e.name))) {
+      throw new Error(HTML_EXPORT);
+    }
+    throw new Error(usedFallback ? NOT_INSTAGRAM : NO_MESSAGES_IN_ZIP);
+  }
+
+  return { exports, index: buildEntryIndex(files) };
 }
 
 /**
- * @param {Array<{ name: string, text?: string, blob?: Blob }>} files - The
- *   user's Files as `blob`; tests may pass `text` directly
+ * @param {Array<{ name: string, relativePath?: string, text?: string, blob?: Blob }>} files
  * @param {object} [opts]
- * @param {string} [opts.locale] - Fallback for ambiguous WhatsApp dates
+ * @param {(status: string) => void} [opts.onProgress]
  * @returns {Promise<object[]>} chats
  */
-export async function parseImport(files, { locale } = {}) {
+export async function parseImport(files, { onProgress } = {}) {
   const instagram = [];
-  const snapchat = [];
   const chats = [];
+  const looseMediaEntries = [];
+  let sawZip = false;
+  let sawJson = false;
 
   for (const file of files) {
-    const lower = file.name.toLowerCase();
+    const path = normalizeMediaPath(file.relativePath || file.name);
+    const lower = path.toLowerCase();
 
     if (lower.endsWith('.zip')) {
-      const zip = await readWhatsAppZip(file.name, file.blob);
-      const chat = parseWhatsApp(zip.text, { title: titleFromFilename(file.name), locale });
-      chat.media = zip.media;
-      chats.push(chat);
+      sawZip = true;
+      const { exports, index } = await readInstagramZip(file.name, file.blob, onProgress);
+      const parsed = parseInstagram(exports);
+      await attachReferencedMedia(
+        parsed,
+        index,
+        (entry, type) => entry.blob(type),
+        onProgress,
+      );
+      chats.push(...parsed);
       continue;
     }
 
-    const text = file.text ?? (await file.blob.text());
-
-    if (lower.endsWith('.txt')) {
-      if (!looksLikeWhatsApp(text)) {
-        throw new Error(`${file.name}: not a WhatsApp chat export.`);
+    if (lower.endsWith('.json')) {
+      sawJson = true;
+      const text = file.text ?? (await file.blob.text());
+      let data;
+      try {
+        data = JSON.parse(text);
+      } catch {
+        // Ignore unrelated invalid JSON inside a picked folder
+        if (files.length === 1) throw new Error(`${file.name}: invalid JSON.`);
+        continue;
       }
-      chats.push(parseWhatsApp(text, { title: titleFromFilename(file.name), locale }));
+
+      if (isInstagramExport(data)) {
+        instagram.push(data);
+      } else if (files.length === 1) {
+        throw new Error(`${file.name}: ${NOT_INSTAGRAM}`);
+      }
       continue;
     }
 
-    let data;
-    try {
-      data = JSON.parse(text);
-    } catch {
-      throw new Error(`${file.name}: invalid JSON.`);
+    if (file.blob) {
+      looseMediaEntries.push({ name: path, blob: file.blob });
+    } else if (files.length === 1) {
+      if (lower.endsWith('.html') || lower.endsWith('.htm')) {
+        throw new Error(HTML_EXPORT);
+      }
+      throw new Error(`${file.name}: ${NOT_INSTAGRAM}`);
     }
-
-    if (isInstagramExport(data)) instagram.push(data);
-    else if (isSnapchatExport(data)) snapchat.push(data);
-    else throw new Error(`${file.name}: ${UNRECOGNIZED}`);
   }
 
-  if (instagram.length) chats.push(...parseInstagram(instagram));
-  if (snapchat.length) chats.push(...parseSnapchat(snapchat));
+  if (instagram.length > 0) {
+    onProgress?.('Parsing Instagram messages…');
+    const parsed = parseInstagram(instagram);
+    if (looseMediaEntries.length > 0) {
+      const index = buildEntryIndex(looseMediaEntries);
+      await attachReferencedMedia(
+        parsed,
+        index,
+        (entry, type) => Promise.resolve(entry.blob.slice(0, entry.blob.size, type)),
+        onProgress,
+      );
+    }
+    chats.push(...parsed);
+  } else if (!sawZip && !sawJson) {
+    if (files.some((f) => /\.html?$/i.test(f.name))) throw new Error(HTML_EXPORT);
+    throw new Error(NOT_INSTAGRAM);
+  }
 
   const nonEmpty = chats.filter((c) => c.messages.length > 0);
   if (nonEmpty.length === 0) {
-    throw new Error('No messages found in the selected files.');
+    throw new Error('No messages found in the selected Instagram export.');
   }
 
   for (const chat of nonEmpty) {
