@@ -13,12 +13,16 @@ import {
   ChevronDown,
   LayoutList,
   UserRound,
+  Maximize2,
+  Minimize2,
 } from 'lucide-react';
 import ChatView from './ChatView.jsx';
 import ChatToolbar from './ChatToolbar.jsx';
 import ThemePicker from './ThemePicker.jsx';
 import InstaFeed from './InstaFeed.jsx';
 import { MediaContext } from '../hooks/useMediaUrl.js';
+import { useFullscreen } from '../hooks/useFullscreen.js';
+import { avatarGradientFor, avatarInitial, findOwnerProfileBlob } from '../utils/avatar.js';
 import { findIndexAtOrAfter, formatShortDate } from '../utils/layout.js';
 
 function InstagramGlyph({ size = 22 }) {
@@ -86,6 +90,24 @@ export default function InstaWebLayout({
   const [query, setQuery] = useState('');
   const deferredQuery = useDeferredValue(query);
   const chatRef = useRef(null);
+  const { supported: fsSupported, isFullscreen, toggleFullscreen } = useFullscreen();
+  const ownerBlob = useMemo(() => findOwnerProfileBlob(feedMedia), [feedMedia]);
+  const [ownerUrlEntry, setOwnerUrlEntry] = useState(null);
+
+  useEffect(() => {
+    if (!ownerBlob) return undefined;
+    const url = URL.createObjectURL(ownerBlob);
+    let cancelled = false;
+    queueMicrotask(() => {
+      if (!cancelled) setOwnerUrlEntry({ blob: ownerBlob, url });
+    });
+    return () => {
+      cancelled = true;
+      URL.revokeObjectURL(url);
+    };
+  }, [ownerBlob]);
+
+  const ownerAvatarUrl = ownerBlob && ownerUrlEntry?.blob === ownerBlob ? ownerUrlEntry.url : null;
 
   const meta = activeChat?.meta ?? null;
   const messages = useMemo(
@@ -224,6 +246,15 @@ export default function InstaWebLayout({
               label="Switch to Classic UI"
               id="nav-classic-ui"
             />
+            {fsSupported && (
+              <NavButton
+                active={isFullscreen}
+                onClick={toggleFullscreen}
+                icon={isFullscreen ? Minimize2 : Maximize2}
+                label={isFullscreen ? 'Exit full screen' : 'Full screen'}
+                id="nav-fullscreen"
+              />
+            )}
             <ThemePicker />
             <NavButton
               active={false}
@@ -243,6 +274,16 @@ export default function InstaWebLayout({
                 THE_RISHIKESH_FILES
               </span>
               <div className="flex items-center gap-1">
+                {fsSupported && (
+                  <button
+                    type="button"
+                    onClick={toggleFullscreen}
+                    className="flex h-10 w-10 items-center justify-center rounded-full text-ig-text-secondary hover:bg-ig-surface-hover"
+                    aria-label={isFullscreen ? 'Exit full screen' : 'Full screen'}
+                  >
+                    {isFullscreen ? <Minimize2 size={16} /> : <Maximize2 size={16} />}
+                  </button>
+                )}
                 <button
                   type="button"
                   onClick={onSwitchToClassic}
@@ -278,11 +319,24 @@ export default function InstaWebLayout({
                 activeChat ? 'hidden md:flex' : 'flex'
               }`}
             >
-              <div className="flex shrink-0 items-center justify-between gap-2 border-b border-ig-border/70 px-4 py-3.5">
-                <h1 className="min-w-0 truncate text-lg font-bold tracking-tight text-ig-text-primary">
-                  {accountLabel}
-                </h1>
-                <div className="flex shrink-0 items-center gap-1">
+              <div className="flex shrink-0 items-center justify-between gap-2 border-b border-ig-border/70 px-4 py-3">
+                <div className="flex min-w-0 items-center gap-2.5">
+                  {ownerAvatarUrl ? (
+                    <img
+                      src={ownerAvatarUrl}
+                      alt={accountLabel}
+                      className="h-8 w-8 shrink-0 rounded-full object-cover"
+                    />
+                  ) : (
+                    <div className={`emoji-font flex h-8 w-8 shrink-0 items-center justify-center rounded-full text-xs font-semibold text-white ${avatarGradientFor(accountLabel)}`}>
+                      {avatarInitial(accountLabel)}
+                    </div>
+                  )}
+                  <h1 className="min-w-0 truncate text-lg font-bold tracking-tight text-ig-text-primary">
+                    {accountLabel}
+                  </h1>
+                </div>
+                <div className="flex shrink-0 items-center gap-0.5">
                   <button
                     type="button"
                     onClick={onUpload}
@@ -290,15 +344,25 @@ export default function InstaWebLayout({
                     id="btn-sidebar-upload"
                   >
                     <Upload size={14} />
-                    Upload
+                    <span className="hidden sm:inline">Upload</span>
                   </button>
+                  {fsSupported && (
+                    <button
+                      type="button"
+                      onClick={toggleFullscreen}
+                      className="flex h-10 w-10 items-center justify-center rounded-full text-ig-text-secondary hover:bg-ig-surface-hover md:hidden"
+                      aria-label={isFullscreen ? 'Exit full screen' : 'Full screen'}
+                    >
+                      {isFullscreen ? <Minimize2 size={15} /> : <Maximize2 size={15} />}
+                    </button>
+                  )}
                   <button
                     type="button"
                     onClick={onSwitchToClassic}
-                    className="flex h-10 items-center gap-1 rounded-full px-2.5 text-xs text-ig-text-secondary hover:bg-ig-surface-hover md:hidden"
+                    className="flex h-10 w-10 items-center justify-center rounded-full text-ig-text-secondary hover:bg-ig-surface-hover md:hidden"
                     aria-label="Switch to Classic UI"
                   >
-                    <LayoutList size={14} />
+                    <LayoutList size={15} />
                   </button>
                   <button
                     type="button"
@@ -306,7 +370,7 @@ export default function InstaWebLayout({
                     className="flex h-10 w-10 items-center justify-center rounded-full text-ig-text-secondary hover:bg-ig-surface-hover md:hidden"
                     aria-label={logoutLabel}
                   >
-                    <LogOut size={16} />
+                    <LogOut size={15} />
                   </button>
                 </div>
               </div>
@@ -342,7 +406,7 @@ export default function InstaWebLayout({
                 )}
               </div>
 
-              <div className="min-h-0 flex-1 overflow-y-auto overscroll-contain pb-16 md:pb-3">
+              <div className="gpu-scroll min-h-0 flex-1 overflow-y-auto overscroll-contain pb-16 md:pb-3">
                 {filteredChats.length === 0 ? (
                   <div className="flex flex-col items-center justify-center gap-3 p-8 text-center">
                     <p className="text-sm text-ig-text-tertiary">
@@ -374,8 +438,8 @@ export default function InstaWebLayout({
                               isSelected ? 'bg-ig-surface-elevated' : 'hover:bg-ig-surface/60'
                             }`}
                           >
-                            <div className="flex h-12 w-12 shrink-0 items-center justify-center rounded-full ig-gradient text-base font-semibold text-white">
-                              {(c.title || '?').charAt(0).toUpperCase()}
+                            <div className={`emoji-font flex h-12 w-12 shrink-0 items-center justify-center rounded-full text-base font-semibold text-white ${avatarGradientFor(c.title)}`}>
+                              {avatarInitial(c.title)}
                             </div>
                             <div className="min-w-0 flex-1">
                               <div className="flex items-center justify-between gap-2">
@@ -419,8 +483,8 @@ export default function InstaWebLayout({
                       >
                         <ArrowLeft size={20} />
                       </button>
-                      <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-full ig-gradient text-sm font-semibold text-white">
-                        {(meta.title || '?').charAt(0).toUpperCase()}
+                      <div className={`emoji-font flex h-10 w-10 shrink-0 items-center justify-center rounded-full text-sm font-semibold text-white ${avatarGradientFor(meta.title)}`}>
+                        {avatarInitial(meta.title)}
                       </div>
                       <div className="min-w-0">
                         <h2 className="truncate text-sm font-semibold text-ig-text-primary">

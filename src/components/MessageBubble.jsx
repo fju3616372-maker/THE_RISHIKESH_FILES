@@ -13,6 +13,7 @@ import {
 } from 'lucide-react';
 import { formatTimestamp } from '../utils/layout.js';
 import { useMediaUrl } from '../hooks/useMediaUrl.js';
+import { avatarGradientFor, avatarInitial } from '../utils/avatar.js';
 
 /**
  * Wraps case-insensitive occurrences of `query` in <mark>.
@@ -260,11 +261,26 @@ export default function MessageBubble({
     </>
   );
 
+  const showAvatar = !isRight && !isSent && (bubblePosition === 'last' || bubblePosition === 'solo');
+
   return (
     <div
-      className={`flex px-3 sm:px-4 ${bubblePosition === 'first' || bubblePosition === 'solo' ? 'pt-2' : 'pt-0.5'} ${isRight ? 'justify-end' : 'justify-start'}`}
+      className={`flex items-end gap-2 px-2.5 sm:px-4 ${bubblePosition === 'first' || bubblePosition === 'solo' ? 'pt-2' : 'pt-0.5'} ${isRight ? 'justify-end' : 'justify-start'}`}
     >
-      <div className="flex min-w-0 max-w-[85%] flex-col gap-0.5 sm:max-w-[75%]">
+      {!isRight && !isSent && (
+        showAvatar ? (
+          <div
+            className={`emoji-font mb-0.5 flex h-7 w-7 shrink-0 select-none items-center justify-center rounded-full text-[11px] font-semibold text-white ${avatarGradientFor(msg.sender)}`}
+            title={msg.sender}
+            aria-hidden="true"
+          >
+            {avatarInitial(msg.sender)}
+          </div>
+        ) : (
+          <div className="w-7 shrink-0" aria-hidden="true" />
+        )
+      )}
+      <div className="flex min-w-0 max-w-[82%] flex-col gap-0.5 sm:max-w-[75%]">
         {/* Sender name for group chats on received-first/solo */}
         {isGroup && !isSent && (bubblePosition === 'first' || bubblePosition === 'solo') && (
           <span className={`mb-0.5 text-[11px] font-medium text-ig-text-tertiary ${isRight ? 'mr-1 text-right' : 'ml-1'}`}>

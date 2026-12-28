@@ -1,5 +1,5 @@
 import { useState, useCallback, useRef, useEffect, useMemo } from 'react';
-import { LayoutGrid, Sparkles, ChevronDown, ChevronUp, FileJson } from 'lucide-react';
+import { LayoutGrid, Sparkles, ChevronDown, ChevronUp, FileJson, Maximize2, Minimize2 } from 'lucide-react';
 import DropZone from './components/DropZone.jsx';
 import ChatScreen from './components/ChatScreen.jsx';
 import Library from './components/Library.jsx';
@@ -11,6 +11,7 @@ import ExportJsonModal from './components/ExportJsonModal.jsx';
 import ParseWorker from './workers/parseWorker.js?worker&inline';
 import { findSavedMatch, copyId, copyTitle } from './utils/library.js';
 import { loadCompiledExamples } from './data/loadExamples.js';
+import { useFullscreen } from './hooks/useFullscreen.js';
 import {
   getVaultStatus,
   createVault,
@@ -164,6 +165,7 @@ export default function App() {
   const [instaUiMode, setInstaUiMode] = useState(readInstaUiPref);
   const [exportModalOpen, setExportModalOpen] = useState(false);
   const workerRef = useRef(null);
+  const { supported: fsSupported, isFullscreen, toggleFullscreen } = useFullscreen();
 
   const setInstaUi = useCallback((on) => {
     setInstaUiMode(on);
@@ -491,32 +493,37 @@ export default function App() {
     ...library.filter((m) => !sessionChats.some((c) => c.id === m.id)),
   ], [sessionChats, library]);
 
-  // Loads full chat objects + embedded media blobs for compiled JSON export
-  const loadChatsForExport = useCallback(async (ids) => {
-    const wanted = new Set(ids);
-    const out = [];
-    for (const chat of sessionChats) {
-      if (wanted.has(chat.id)) out.push(chat);
-    }
-    for (const meta of library) {
-      if (!wanted.has(meta.id) || out.some((c) => c.id === meta.id)) continue;
-      const loaded = await loadChat(meta.id);
-      if (!loaded) continue;
-      const media = [];
-      for (const name of loaded.mediaNames) {
-        const blob = await getMediaBlob(meta.id, name);
+  // Loads ONE chat + optional media blobs at a time so 500MB+ exports report
+  // live progress and never freeze the UI before encoding begins.
+  const loadSingleChatForExport = useCallback(async (id, { embedMedia = true, onMediaRead, shouldStop } = {}) => {
+    const session = sessionChats.find((c) => c.id === id);
+    if (session) return session;
+
+    const loaded = await loadChat(id);
+    if (!loaded) return null;
+    const media = [];
+    if (embedMedia && loaded.mediaNames.size > 0) {
+      const names = [...loaded.mediaNames];
+      for (const [idx, name] of names.entries()) {
+        if (shouldStop?.()) return null;
+        onMediaRead?.(idx + 1, names.length);
+        const blob = await getMediaBlob(id, name);
         if (blob) media.push({ name, blob });
+        if (idx % 5 === 4) {
+          await new Promise((resolve) => {
+            setTimeout(resolve, 0);
+          });
+        }
       }
-      out.push({ ...loaded.meta, messages: loaded.messages, media });
     }
-    return out;
-  }, [sessionChats, library]);
+    return { ...loaded.meta, messages: loaded.messages, media };
+  }, [sessionChats]);
 
   const exportModal = exportModalOpen && (
     <ExportJsonModal
       chats={libraryChats}
       feedMedia={feedMedia}
-      onLoadAllChats={loadChatsForExport}
+      onLoadChatById={loadSingleChatForExport}
       onClose={() => setExportModalOpen(false)}
     />
   );
@@ -582,7 +589,19 @@ export default function App() {
           notice={notice}
           compact={Boolean(vaultPanel || reimport || libraryChats.length > 0)}
           headerActions={(
-            <div className="flex shrink-0 items-center gap-2">
+            <div className="flex shrink-0 items-center gap-1.5 sm:gap-2">
+              {fsSupported && (
+                <button
+                  type="button"
+                  onClick={toggleFullscreen}
+                  className="flex h-10 w-10 items-center justify-center rounded-full border border-ig-border-light bg-ig-surface text-ig-text-secondary transition-colors hover:border-accent hover:bg-ig-surface-hover hover:text-ig-text-primary"
+                  aria-label={isFullscreen ? 'Exit full screen' : 'Full screen'}
+                  title={isFullscreen ? 'Exit full screen' : 'Full screen'}
+                  id="btn-fullscreen"
+                >
+                  {isFullscreen ? <Minimize2 size={16} /> : <Maximize2 size={16} />}
+                </button>
+              )}
               <button
                 type="button"
                 onClick={() => setInstaUi(true)}

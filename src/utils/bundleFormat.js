@@ -372,3 +372,97 @@ export async function buildCompiledBundle(chats, feedMedia, options, onProgress)
     feedMedia: outFeed,
   };
 }
+
+/**
+ * Serializes a single chat (with optional embedded base64 media) into a JSON
+ * string chunk so huge 500MB+ exports never hold the entire bundle string in RAM.
+ */
+export async function serializeChatChunk(chat, options, { onMediaProgress, shouldStop } = {}) {
+  const {
+    includePhotos = true,
+    includeVideos = true,
+    includeAudio = true,
+    includeStickers = true,
+    includeReactions = true,
+    includeShares = true,
+    embedMedia = true,
+  } = options;
+
+  const messages = (chat.messages || []).map((m) => ({
+    sender: m.sender,
+    timestamp: m.timestamp,
+    content: m.content,
+    type: m.type,
+    ...(m.reaction ? { reaction: m.reaction } : {}),
+    reactions: includeReactions ? (m.reactions || []) : [],
+    photos: includePhotos ? (m.photos || []) : [],
+    videos: includeVideos ? (m.videos || []) : [],
+    audioFiles: includeAudio ? (m.audioFiles || []) : [],
+    share: includeShares ? (m.share || null) : null,
+    sticker: includeStickers ? (m.sticker || null) : null,
+    ...(m.repliedTo ? { repliedTo: m.repliedTo } : {}),
+    ...(m.isUnsent ? { isUnsent: true } : {}),
+    ...(m.isCall ? { isCall: true } : {}),
+    ...(Number.isFinite(m.callDuration) ? { callDuration: m.callDuration } : {}),
+  }));
+
+  const allowedUris = collectAllowedMediaNames(messages);
+  const mediaEntries = (chat.media || []).filter((item) => allowedUris.has(normalizeMediaPath(item.name)));
+  const outMedia = [];
+
+  for (const [idx, item] of mediaEntries.entries()) {
+    if (shouldStop?.()) return null;
+    const normName = normalizeMediaPath(item.name);
+    if (embedMedia && item.blob instanceof Blob) {
+      onMediaProgress?.(idx + 1, mediaEntries.length, normName);
+      const dataUrl = await blobToDataUrl(item.blob);
+      outMedia.push({
+        name: normName,
+        type: item.blob.type || mimeFor(normName),
+        dataUrl,
+      });
+    } else {
+      outMedia.push({
+        name: normName,
+        type: item.blob?.type || mimeFor(normName),
+      });
+    }
+  }
+
+  return JSON.stringify({
+    id: chat.id,
+    title: chat.title,
+    platform: chat.platform,
+    participants: chat.participants,
+    you: chat.you,
+    youConfident: chat.youConfident,
+    messages,
+    media: outMedia,
+  });
+}
+
+/**
+ * Serializes a single non-chat feedMedia item into a JSON string chunk.
+ */
+export async function serializeFeedItemChunk(item, options) {
+  const { includePhotos = true, includeVideos = true, embedMedia = true } = options;
+  if (item.kind === 'image' && !includePhotos) return null;
+  if (item.kind === 'video' && !includeVideos) return null;
+
+  const base = {
+    id: item.id,
+    name: item.name,
+    kind: item.kind,
+    category: item.category,
+    timestamp: item.timestamp || 0,
+    type: item.blob?.type || mimeFor(item.name),
+  };
+
+  if (embedMedia && item.blob instanceof Blob) {
+    return JSON.stringify({
+      ...base,
+      dataUrl: await blobToDataUrl(item.blob),
+    });
+  }
+  return JSON.stringify(base);
+}

@@ -1,10 +1,12 @@
 import { useState, useCallback, useRef, useEffect, useMemo, useDeferredValue } from 'react';
-import { ArrowLeft, Clock, ArrowRightLeft, Search, UserRound, ChevronDown, LayoutGrid, Download } from 'lucide-react';
+import { ArrowLeft, Clock, ArrowRightLeft, Search, UserRound, ChevronDown, LayoutGrid, Download, Maximize2, Minimize2 } from 'lucide-react';
 import ChatView from './ChatView.jsx';
 import StatsBar from './StatsBar.jsx';
 import ChatToolbar from './ChatToolbar.jsx';
 import ThemePicker from './ThemePicker.jsx';
 import { MediaContext } from '../hooks/useMediaUrl.js';
+import { useFullscreen } from '../hooks/useFullscreen.js';
+import { avatarGradientFor, avatarInitial } from '../utils/avatar.js';
 import { computeStats, findIndexAtOrAfter } from '../utils/layout.js';
 
 // ---------------------------------------------------------------------------
@@ -215,6 +217,7 @@ function ChatHeader({
       ? title
       : `${title} · ${participants.length} participants`;
   const youKnown = participants.includes(you);
+  const { supported: fsSupported, isFullscreen, toggleFullscreen } = useFullscreen();
 
   return (
     <header className="flex shrink-0 items-center gap-1 border-b border-ig-border bg-ig-bg px-1.5 py-1.5 sm:gap-3 sm:px-4 sm:py-3">
@@ -227,9 +230,9 @@ function ChatHeader({
         <ArrowLeft size={22} />
       </button>
 
-      {/* Avatar (hidden on phones to leave room for the name) */}
-      <div className="hidden h-9 w-9 shrink-0 select-none items-center justify-center rounded-full bg-gradient-to-br from-ig-gradient-start via-ig-gradient-mid to-ig-gradient-end text-sm font-semibold text-white sm:flex">
-        {title.charAt(0).toUpperCase()}
+      {/* Avatar (hidden on narrow phones to leave room for the name) */}
+      <div className={`emoji-font hidden h-9 w-9 shrink-0 select-none items-center justify-center rounded-full text-sm font-semibold text-white sm:flex ${avatarGradientFor(title)}`}>
+        {avatarInitial(title)}
       </div>
 
       <div className="min-w-0 flex-1">
@@ -303,6 +306,16 @@ function ChatHeader({
             shortLabel="Insta UI"
             icon={LayoutGrid}
             id="btn-insta-ui"
+          />
+        )}
+        {fsSupported && (
+          <HeaderToggle
+            on={isFullscreen}
+            onClick={toggleFullscreen}
+            label={isFullscreen ? 'Exit full screen' : 'Full screen'}
+            shortLabel={isFullscreen ? 'Exit' : 'Full'}
+            icon={isFullscreen ? Minimize2 : Maximize2}
+            id="btn-chat-fullscreen"
           />
         )}
         <ThemePicker />

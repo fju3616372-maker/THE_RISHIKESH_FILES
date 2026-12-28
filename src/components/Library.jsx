@@ -1,6 +1,7 @@
 import { useState } from 'react';
 import { Trash2, HardDrive, MessageCircle, Lock, ShieldCheck, Download } from 'lucide-react';
 import { formatShortDate } from '../utils/layout.js';
+import { avatarGradientFor, avatarInitial } from '../utils/avatar.js';
 
 const PLATFORM = {
   instagram: { label: 'Instagram', className: 'ig-gradient' },
@@ -116,10 +117,10 @@ export default function Library({ chats, storage, onOpen, onDelete, onClearAll, 
                 aria-label={`Open chat ${chat.title}`}
               >
                 <div
-                  className={`flex h-9 w-9 shrink-0 items-center justify-center rounded-full text-sm font-semibold text-white ${platform.className}`}
+                  className={`emoji-font flex h-9 w-9 shrink-0 items-center justify-center rounded-full text-sm font-semibold text-white ${avatarGradientFor(chat.title)}`}
                   title={platform.label}
                 >
-                  {chat.title.charAt(0).toUpperCase() || <MessageCircle size={16} />}
+                  {chat.title ? avatarInitial(chat.title) : <MessageCircle size={16} />}
                 </div>
                 <div className="min-w-0 flex-1">
                   <p className="flex items-center gap-1.5 truncate text-sm font-medium text-ig-text-primary">
