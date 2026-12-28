@@ -7,7 +7,6 @@ import {
   Clapperboard,
   Heart,
   PlusSquare,
-  User,
   Menu,
   Phone,
   Video,
@@ -22,7 +21,6 @@ import {
 } from 'lucide-react';
 import ChatView from './ChatView.jsx';
 import { MediaContext } from '../hooks/useMediaUrl.js';
-import { computeStats } from '../utils/layout.js';
 
 export default function InstaWebLayout({
   activeChat,
@@ -31,7 +29,6 @@ export default function InstaWebLayout({
   onBackToLibrary,
   onExportJson,
   showTimestamps,
-  onToggleTimestamps,
 }) {
   const [sidebarSearch, setSidebarSearch] = useState('');
   const [messageInput, setMessageInput] = useState('');
@@ -43,7 +40,6 @@ export default function InstaWebLayout({
         isSent: m.type !== 'System' && m.sender === meta.you,
       }))
     : [];
-  const stats = activeChat ? computeStats(messages) : null;
 
   const filteredChats = chatsList.filter((c) =>
     c.title.toLowerCase().includes(sidebarSearch.toLowerCase())

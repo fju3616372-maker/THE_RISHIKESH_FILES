@@ -321,30 +321,30 @@ export function parseHtmlTimestamp(raw) {
     .trim();
 
   // Month DD, YYYY h:mm[:ss] [am/pm]
-  let m = text.match(/^([a-z]+)\s+(\d{1,2}),?\s+(\d{4}),?\s+(\d{1,2}):(\d{2})(?::(\d{2}))?\s*(am|pm)?$/i);
-  if (m && Object.hasOwn(MONTHS, m[1].toLowerCase())) {
-    const month = MONTHS[m[1].toLowerCase()];
-    const day = Number.parseInt(m[2], 10);
-    const year = Number.parseInt(m[3], 10);
-    let hour = Number.parseInt(m[4], 10);
-    const minute = Number.parseInt(m[5], 10);
-    const second = m[6] ? Number.parseInt(m[6], 10) : 0;
-    const meridiem = m[7]?.toLowerCase();
+  let dateMatch = text.match(/^([a-z]+)\s+(\d{1,2}),?\s+(\d{4}),?\s+(\d{1,2}):(\d{2})(?::(\d{2}))?\s*(am|pm)?$/i);
+  if (dateMatch && Object.hasOwn(MONTHS, dateMatch[1].toLowerCase())) {
+    const month = MONTHS[dateMatch[1].toLowerCase()];
+    const day = Number.parseInt(dateMatch[2], 10);
+    const year = Number.parseInt(dateMatch[3], 10);
+    let hour = Number.parseInt(dateMatch[4], 10);
+    const minute = Number.parseInt(dateMatch[5], 10);
+    const second = dateMatch[6] ? Number.parseInt(dateMatch[6], 10) : 0;
+    const meridiem = dateMatch[7]?.toLowerCase();
     if (meridiem === 'pm' && hour < 12) hour += 12;
     if (meridiem === 'am' && hour === 12) hour = 0;
     return new Date(year, month, day, hour, minute, second).getTime();
   }
 
   // DD Month YYYY h:mm[:ss] [am/pm]
-  m = text.match(/^(\d{1,2})\s+([a-z]+),?\s+(\d{4}),?\s+(\d{1,2}):(\d{2})(?::(\d{2}))?\s*(am|pm)?$/i);
-  if (m && Object.hasOwn(MONTHS, m[2].toLowerCase())) {
-    const day = Number.parseInt(m[1], 10);
-    const month = MONTHS[m[2].toLowerCase()];
-    const year = Number.parseInt(m[3], 10);
-    let hour = Number.parseInt(m[4], 10);
-    const minute = Number.parseInt(m[5], 10);
-    const second = m[6] ? Number.parseInt(m[6], 10) : 0;
-    const meridiem = m[7]?.toLowerCase();
+  dateMatch = text.match(/^(\d{1,2})\s+([a-z]+),?\s+(\d{4}),?\s+(\d{1,2}):(\d{2})(?::(\d{2}))?\s*(am|pm)?$/i);
+  if (dateMatch && Object.hasOwn(MONTHS, dateMatch[2].toLowerCase())) {
+    const day = Number.parseInt(dateMatch[1], 10);
+    const month = MONTHS[dateMatch[2].toLowerCase()];
+    const year = Number.parseInt(dateMatch[3], 10);
+    let hour = Number.parseInt(dateMatch[4], 10);
+    const minute = Number.parseInt(dateMatch[5], 10);
+    const second = dateMatch[6] ? Number.parseInt(dateMatch[6], 10) : 0;
+    const meridiem = dateMatch[7]?.toLowerCase();
     if (meridiem === 'pm' && hour < 12) hour += 12;
     if (meridiem === 'am' && hour === 12) hour = 0;
     return new Date(year, month, day, hour, minute, second).getTime();
@@ -494,16 +494,16 @@ export function extractOwnerHint(html) {
 function parseTitle(html, folderPath) {
   const header = findFirstElement(html, ['header'], () => true);
   if (header) {
-    const h1 = findFirstElement(header.inner, ['h1'], () => true);
-    if (h1) {
-      const t = fixEncoding(htmlToText(h1.inner));
+    const headerH1 = findFirstElement(header.inner, ['h1'], () => true);
+    if (headerH1) {
+      const t = fixEncoding(htmlToText(headerH1.inner));
       if (t && !IGNORE_SENDER_LABELS.has(t.toLowerCase())) return t;
     }
   }
 
-  const h1 = findFirstElement(html, ['h1'], () => true);
-  if (h1) {
-    const t = fixEncoding(htmlToText(h1.inner));
+  const topH1 = findFirstElement(html, ['h1'], () => true);
+  if (topH1) {
+    const t = fixEncoding(htmlToText(topH1.inner));
     if (t && !IGNORE_SENDER_LABELS.has(t.toLowerCase())) return t;
   }
 
@@ -525,9 +525,9 @@ function parseTitle(html, folderPath) {
 }
 
 function parseParticipantsFromCard(text) {
-  const m = text.match(/^Participants:\s*(.+)$/i);
-  if (!m) return null;
-  return m[1]
+  const partMatch = text.match(/^Participants:\s*(.+)$/i);
+  if (!partMatch) return null;
+  return partMatch[1]
     .split(',')
     .map((name) => fixEncoding(name.trim()))
     .filter(Boolean);
@@ -562,16 +562,16 @@ export function parseInstagramIndexHtml(html) {
     const link = findFirstElement(card.inner, ['a'], () => true);
     if (!link) continue;
     const href = normalizeMediaPath(safeDecodeUri(getAttr(link.attrs, 'href')));
-    const title = fixEncoding(htmlToText(link.inner));
-    if (href && title && /\.html?$/i.test(href)) {
-      entries.push({ title, href });
+    const itemTitle = fixEncoding(htmlToText(link.inner));
+    if (href && itemTitle && /\.html?$/i.test(href)) {
+      entries.push({ title: itemTitle, href });
     }
   }
 
-  const h1 = findFirstElement(html, ['h1'], () => true);
-  const title = h1 ? fixEncoding(htmlToText(h1.inner)) : parseTitle(html, '');
+  const indexH1 = findFirstElement(html, ['h1'], () => true);
+  const pageTitle = indexH1 ? fixEncoding(htmlToText(indexH1.inner)) : parseTitle(html, '');
   return {
-    title: title || 'Instagram',
+    title: pageTitle || 'Instagram',
     generatedBy: extractOwnerHint(html),
     entries,
   };

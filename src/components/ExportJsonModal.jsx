@@ -1,5 +1,5 @@
 import { useState } from 'react';
-import { Download, X, FileJson, CheckSquare, Square } from 'lucide-react';
+import { Download, X, FileJson } from 'lucide-react';
 
 export default function ExportJsonModal({ chats, onClose }) {
   const [includePhotos, setIncludePhotos] = useState(true);
