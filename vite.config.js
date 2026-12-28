@@ -57,5 +57,6 @@ function contentSecurityPolicy() {
 }
 
 export default defineConfig({
+  base: './',
   plugins: [react(), tailwindcss(), contentSecurityPolicy()],
 })

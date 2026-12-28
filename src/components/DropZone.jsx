@@ -159,7 +159,7 @@ export default function DropZone({ onFiles, error, busy, notice, compact, header
       {/* Above <main>: the theme picker's popover opens down over it */}
       <header className="relative z-20 mx-auto flex w-full max-w-md items-center justify-between px-4 pt-3 sm:px-6 sm:pt-5 lg:max-w-5xl">
         <div className="flex items-center gap-2.5">
-          <img src="/favicon.svg" alt="" width="36" height="36" className="h-9 w-9 rounded-[10px]" />
+          <img src={`${import.meta.env.BASE_URL}favicon.svg`} alt="" width="36" height="36" className="h-9 w-9 rounded-[10px]" />
           <span className="font-display text-xl font-bold tracking-tight text-ig-text-primary">ChatViz</span>
         </div>
         {headerActions}
