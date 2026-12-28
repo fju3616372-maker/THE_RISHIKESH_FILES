@@ -413,7 +413,8 @@ export async function parseImportBundle(files, { onProgress } = {}) {
 
     if (lower.endsWith('.json')) {
       sawChatFile = true;
-      if (!file.text && file.blob && await peekIsCompiledBundle(file.blob)) {
+      const looksCompiledByName = /the_rishikesh_files/i.test(file.name);
+      if (!file.text && file.blob && (looksCompiledByName || await peekIsCompiledBundle(file.blob))) {
         try {
           const bundle = await parseCompiledBundleFromBlob(file.blob, onProgress);
           if (bundle) {
@@ -432,12 +433,15 @@ export async function parseImportBundle(files, { onProgress } = {}) {
         }
       }
 
-      const text = file.text ?? (await file.blob.text());
+      const rawText = file.text ?? (await file.blob.text());
+      const text = rawText.replace(/^\uFEFF/, '');
       let data;
       try {
         data = JSON.parse(text);
-      } catch {
-        if (files.length === 1) throw new Error(`${file.name}: invalid JSON.`);
+      } catch (err) {
+        if (files.length === 1) {
+          throw new Error(`${file.name}: invalid JSON (${err?.message || 'parse error'}).`, { cause: err });
+        }
         continue;
       }
 

@@ -102,7 +102,7 @@ export async function peekIsCompiledBundle(blob) {
   if (!blob || typeof blob.slice !== 'function') return false;
   try {
     const head = await blob.slice(0, 8192).text();
-    const trimmed = head.trimStart();
+    const trimmed = head.replace(/^\uFEFF/, '').trimStart();
     if (!trimmed.startsWith('{')) return false;
     if (/"format"\s*:\s*"the_rishikesh_files"/i.test(trimmed)) return true;
     if (/"feedMedia"\s*:\s*\[/.test(trimmed) && /"chats"\s*:\s*\[/.test(trimmed)) return true;
@@ -450,7 +450,7 @@ export async function parseCompiledBundleFromBlob(blob, onProgress) {
   if (blob.size >= STREAM_PARSE_THRESHOLD_BYTES && typeof blob.stream === 'function') {
     return streamCompiledBundleBlob(blob, onProgress);
   }
-  const text = await blob.text();
+  const text = (await blob.text()).replace(/^\uFEFF/, '');
   const data = JSON.parse(text);
   if (!isCompiledBundle(data)) return null;
   onProgress?.('Decoding compiled chats and media…');

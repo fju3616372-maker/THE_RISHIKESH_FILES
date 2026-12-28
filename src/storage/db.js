@@ -60,6 +60,11 @@ export async function closeDB() {
   keys = null;
 }
 
+function requireKeys() {
+  if (!keys) throw new Error('Storage is locked.');
+  return keys;
+}
+
 const LOCAL_KEYS_RECORD = 'local-keys';
 
 async function generateLocalKeys() {
@@ -70,7 +75,27 @@ async function generateLocalKeys() {
   return { aesKey, hmacKey };
 }
 
-async function ensureActiveKeys() {
+/**
+ * Unlocks using stored local (no-password) keys if present and no passphrase
+ * vault has been configured. Never prompts or creates keys on its own.
+ */
+export async function unlockLocalIfExists() {
+  if (keys) return true;
+  const db = await getDB();
+  const [config, stored] = await Promise.all([
+    db.get('vault', 'config'),
+    db.get('vault', LOCAL_KEYS_RECORD),
+  ]);
+  if (config || !stored?.aesKey || !stored?.hmacKey) return false;
+  keys = stored;
+  return true;
+}
+
+/**
+ * Enables passwordless local persistence by reusing (or creating) non-extractable
+ * local WebCrypto keys in IndexedDB. Refuses if a passphrase vault already exists.
+ */
+export async function unlockLocal() {
   if (keys) return keys;
   const db = await getDB();
   const config = await db.get('vault', 'config');
@@ -92,15 +117,8 @@ function mediaRange(chatKey) {
   return IDBKeyRange.bound([chatKey], [chatKey, []]);
 }
 
-async function chatKeyFor(id) {
-  const activeKeys = await ensureActiveKeys();
-  return opaqueKey(activeKeys.hmacKey, `chat:${id}`);
-}
-
-async function mediaKeyFor(id, name) {
-  const activeKeys = await ensureActiveKeys();
-  return opaqueKey(activeKeys.hmacKey, `media:${id}/${name}`);
-}
+const chatKeyFor = (id) => opaqueKey(requireKeys().hmacKey, `chat:${id}`);
+const mediaKeyFor = (id, name) => opaqueKey(requireKeys().hmacKey, `media:${id}/${name}`);
 
 // ---------------------------------------------------------------------------
 // Vault lifecycle
@@ -112,24 +130,12 @@ async function legacyCount(db) {
 }
 
 /**
- * @returns {Promise<{ exists: boolean, unlocked: boolean, legacyChats: number, passwordProtected: boolean }>}
+ * @returns {Promise<{ exists: boolean, unlocked: boolean, legacyChats: number }>}
  */
 export async function getVaultStatus() {
   const db = await getDB();
-  const [config, localKeys, legacyChats] = await Promise.all([
-    db.get('vault', 'config'),
-    db.get('vault', LOCAL_KEYS_RECORD),
-    legacyCount(db),
-  ]);
-  if (!config && localKeys?.aesKey && localKeys?.hmacKey && !keys) {
-    keys = localKeys;
-  }
-  return {
-    exists: !!config,
-    unlocked: !!keys,
-    legacyChats,
-    passwordProtected: !!config,
-  };
+  const [config, legacyChats] = await Promise.all([db.get('vault', 'config'), legacyCount(db)]);
+  return { exists: !!config, unlocked: !!keys, legacyChats };
 }
 
 /**
@@ -212,9 +218,8 @@ async function migrateLegacy() {
 // ---------------------------------------------------------------------------
 
 async function readMeta(db, chatKey) {
-  const { aesKey } = await ensureActiveKeys();
   const record = await db.get('echats', chatKey);
-  return record ? decryptJSON(aesKey, record, `chat:${chatKey}`) : null;
+  return record ? decryptJSON(requireKeys().aesKey, record, `chat:${chatKey}`) : null;
 }
 
 /**
@@ -241,7 +246,7 @@ const MEDIA_BATCH_BYTES = 16 * 1024 * 1024;
  * @returns {Promise<Set<string>>} the name keys written
  */
 async function saveMedia(db, chat, chatKey, onProgress) {
-  const { aesKey } = await ensureActiveKeys();
+  const { aesKey } = requireKeys();
   const media = chat.media || [];
   const written = new Set();
   let batch = [];
@@ -281,7 +286,7 @@ async function saveMedia(db, chat, chatKey, onProgress) {
  * @param {(done: number, total: number) => void} [opts.onProgress] - Media files saved so far
  */
 export async function saveChat(chat, { onProgress } = {}) {
-  const { aesKey } = await ensureActiveKeys();
+  const { aesKey } = requireKeys();
   const db = await getDB();
   const chatKey = await chatKeyFor(chat.id);
   const { messages } = chat;
@@ -331,7 +336,7 @@ export async function saveChat(chat, { onProgress } = {}) {
 }
 
 export async function listChats() {
-  const { aesKey } = await ensureActiveKeys();
+  const { aesKey } = requireKeys();
   const db = await getDB();
   const tx = db.transaction('echats', 'readonly');
   const [chatKeys, records] = await Promise.all([tx.store.getAllKeys(), tx.store.getAll()]);
@@ -347,7 +352,7 @@ export async function listChats() {
  * @returns {Promise<{ meta, messages, mediaNames: Set<string> } | null>}
  */
 export async function loadChat(id) {
-  const { aesKey } = await ensureActiveKeys();
+  const { aesKey } = requireKeys();
   const db = await getDB();
   const chatKey = await chatKeyFor(id);
 
@@ -367,7 +372,7 @@ export async function loadChat(id) {
 }
 
 export async function getMediaBlob(chatId, name) {
-  const { aesKey } = await ensureActiveKeys();
+  const { aesKey } = requireKeys();
   const db = await getDB();
   const chatKey = await chatKeyFor(chatId);
   const nameKey = await mediaKeyFor(chatId, name);
@@ -378,7 +383,7 @@ export async function getMediaBlob(chatId, name) {
 }
 
 export async function updateYou(chatId, you) {
-  const { aesKey } = await ensureActiveKeys();
+  const { aesKey } = requireKeys();
   const db = await getDB();
   const chatKey = await chatKeyFor(chatId);
   const meta = await readMeta(db, chatKey);

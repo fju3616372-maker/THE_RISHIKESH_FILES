@@ -16,6 +16,8 @@ import {
   getVaultStatus,
   createVault,
   unlock,
+  unlockLocal,
+  unlockLocalIfExists,
   lock,
   isUnlocked,
   resetVault,
@@ -190,7 +192,9 @@ export default function App() {
 
   useEffect(() => {
     let cancelled = false;
-    getVaultStatus()
+    unlockLocalIfExists()
+      .catch(() => false)
+      .then(() => getVaultStatus())
       .then(async (status) => {
         if (cancelled) return;
         setVault(status);
@@ -299,10 +303,18 @@ export default function App() {
           ? `Loaded ${chats.length} ${chats.length === 1 ? 'chat' : 'chats'} and ${nextFeed.length} feed items for this session.`
           : "This browser doesn't allow saving here. Chats are kept for this session only.",
       );
+    } else if (vault?.exists && !isUnlocked()) {
+      setPendingChats(chats);
     } else {
-      await commitChats(chats);
-      if (nextFeed.length > 0) {
-        setNotice(`Imported ${chats.length} ${chats.length === 1 ? 'chat' : 'chats'} and ${nextFeed.length} feed media items.`);
+      try {
+        if (!isUnlocked()) await unlockLocal();
+        await commitChats(chats);
+        if (nextFeed.length > 0) {
+          setNotice(`Imported ${chats.length} ${chats.length === 1 ? 'chat' : 'chats'} and ${nextFeed.length} feed media items.`);
+        }
+      } catch {
+        keepInSession(chats);
+        setNotice("Couldn't save to this browser's storage. Chats are kept for this session.");
       }
     }
   }, [vault, keepInSession, commitChats, setInstaUi]);
