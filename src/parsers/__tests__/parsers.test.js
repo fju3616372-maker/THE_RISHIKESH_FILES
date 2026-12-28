@@ -247,13 +247,117 @@ describe('Instagram full export zip', () => {
     expect(chats[0].media[0].name).toBe('your_instagram_activity/messages/inbox/alex_1/photos/pic.jpg');
   });
 
-  it('explains when an Instagram zip was downloaded as HTML instead of JSON', async () => {
+  it('parses an Instagram HTML export zip with threads, reactions, and media', async () => {
+    const alexHtml = strToU8(`<!DOCTYPE html>
+<html>
+<head><title>Alex | Instagram</title></head>
+<body>
+  <header><h1>Alex</h1></header>
+  <main role="main">
+    <div class="pam _3-95 _2ph- _a6-g uiBoxWhite noborder">
+      <div class="_3-95 _a6-h _a6-i">Participants: Me, Alex</div>
+      <div class="_3-95 _2let"></div>
+    </div>
+    <div class="pam _3-95 _2ph- _a6-g uiBoxWhite noborder">
+      <h2 class="_3-95 _2pim _a6-h _a6-i">Alex</h2>
+      <div class="_3-95 _2let _a6-p">
+        <div>
+          <div></div>
+          <div>Check this &#x1f602;<br/>Second line &amp; more</div>
+          <div><img src="your_instagram_activity/messages/inbox/alex_1/photos/my%20pic.jpg" class="_a6_o _3-96" /></div>
+          <div><video src="photos/../videos/clip.mp4" class="_a6_o _3-96" controls="1"></video></div>
+          <ul class="_a6-q">
+            <li><span>❤️</span><span>Me</span></li>
+            <li>😂Alex</li>
+          </ul>
+        </div>
+      </div>
+      <div class="_3-94 _a6-o">Oct 02, 2024 10:16 am</div>
+    </div>
+    <div class="pam _3-95 _2ph- _a6-g uiBoxWhite noborder">
+      <h2 class="_3-95 _2pim _a6-h _a6-i">Me</h2>
+      <div class="_3-95 _2let _a6-p">
+        <div>
+          <div>Hey!</div>
+          <div><a href="https://example.com/post">Cool post</a></div>
+        </div>
+      </div>
+      <div class="_3-94 _a6-o">Oct 02, 2024 10:15 am</div>
+    </div>
+  </main>
+</body>
+</html>`);
+    const samHtml = strToU8(`<!DOCTYPE html>
+<html>
+<head><title>Sam</title></head>
+<body>
+  <div class="pam _3-95 _2pi0 _2lej uiBoxWhite noborder">
+    <div class="_3-96 _2pio _2lek _2lel">Sam</div>
+    <div class="_3-96 _2let">Legacy hello</div>
+    <div class="_3-94 _2lem">Oct 03, 2024, 9:05 PM</div>
+  </div>
+</body>
+</html>`);
+
     const htmlZip = zipSync({
-      'your_instagram_activity/messages/inbox/alex_1/message_1.html': strToU8('<html></html>'),
+      'your_instagram_activity/messages/inbox/alex_1/message_1.html': [alexHtml, { level: 6 }],
+      'your_instagram_activity/messages/inbox/alex_1/photos/my pic.jpg': [photo, { level: 0 }],
+      'your_instagram_activity/messages/inbox/alex_1/videos/clip.mp4': [unrelated, { level: 0 }],
+      'your_instagram_activity/messages/message_requests/sam_2/message_1.html': [samHtml, { level: 6 }],
+      'your_instagram_activity/likes/liked_posts.html': strToU8('<html></html>'),
+      'media/posts/unrelated.jpg': [unrelated, { level: 0 }],
     });
-    await expect(
-      parseImport([{ name: 'instagram-html.zip', blob: new Blob([htmlZip]) }]),
-    ).rejects.toThrow(/HTML format/);
+
+    const chats = await parseImport([{ name: 'instagram-html.zip', blob: new Blob([htmlZip]) }]);
+    expect(chats).toHaveLength(2);
+
+    const alex = chats.find((c) => c.title === 'Alex');
+    const sam = chats.find((c) => c.title === 'Sam');
+    expect(alex.you).toBe('Me');
+    expect(alex.messages).toHaveLength(2);
+    expect(alex.messages[0].content).toBe('Hey!');
+    expect(alex.messages[0].share).toEqual({ link: 'https://example.com/post', text: 'Cool post' });
+    expect(alex.messages[1].content).toBe('Check this 😂\nSecond line & more');
+    expect(alex.messages[1].reactions).toEqual([
+      { emoji: '❤️', actor: 'Me' },
+      { emoji: '😂', actor: 'Alex' },
+    ]);
+    expect(alex.media.map((m) => m.name).sort()).toEqual([
+      'your_instagram_activity/messages/inbox/alex_1/photos/my pic.jpg',
+      'your_instagram_activity/messages/inbox/alex_1/videos/clip.mp4',
+    ]);
+
+    expect(sam.messages).toHaveLength(1);
+    expect(sam.messages[0].content).toBe('Legacy hello');
+    expect(sam.media).toHaveLength(0);
+  });
+
+  it('parses loose Instagram HTML files with media via relativePath', async () => {
+    const html = `<html><head><title>Alex</title></head><body>
+      <main>
+        <section class="_a6-g">
+          <h2 class="_a6-h">Alex</h2>
+          <div class="_a6-p"><div><img src="photos/pic.jpg" class="_a6_o" /><script>alert(1)</script>Safe text</div></div>
+          <div class="_a6-o">2 Oct 2024, 14:30</div>
+        </section>
+      </main>
+    </body></html>`;
+    const chats = await parseImport([
+      {
+        name: 'message_1.html',
+        relativePath: 'ig-html/your_instagram_activity/messages/inbox/alex_1/message_1.html',
+        text: html,
+      },
+      {
+        name: 'pic.jpg',
+        relativePath: 'ig-html/your_instagram_activity/messages/inbox/alex_1/photos/pic.jpg',
+        blob: new Blob([photo], { type: 'image/jpeg' }),
+      },
+    ]);
+    expect(chats).toHaveLength(1);
+    expect(chats[0].messages[0].content).toBe('Safe text');
+    expect(chats[0].media).toHaveLength(1);
+    expect(chats[0].media[0].name).toBe('your_instagram_activity/messages/inbox/alex_1/photos/pic.jpg');
   });
 
   it('rejects a zip without Instagram messages', async () => {

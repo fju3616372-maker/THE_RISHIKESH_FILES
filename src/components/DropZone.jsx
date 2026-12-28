@@ -4,8 +4,8 @@ import { Scribble, BubbleTail, TypingDots, LockDoodle, DoodleField } from './Doo
 
 const INSTAGRAM_STEPS = [
   <>Instagram → <strong>Accounts Center</strong> → <strong>Your information and permissions</strong> → <strong>Export your information</strong></>,
-  <>Choose <strong>Messages</strong> and set the format to <strong>JSON</strong> (not HTML)</>,
-  <>Tap <strong>Choose Instagram .zip</strong> above and pick the full downloaded <code>.zip</code> file (or pick <code>message_*.json</code> / the unzipped folder)</>,
+  <>Choose <strong>Messages</strong> in either <strong>JSON</strong> or <strong>HTML</strong> format</>,
+  <>Tap <strong>Choose Instagram .zip</strong> above and pick the full downloaded <code>.zip</code> file (or pick <code>message_*.json</code> / <code>message_*.html</code> files or the unzipped folder)</>,
 ];
 
 /**
@@ -102,7 +102,7 @@ function PromptText({ busy, dragOver }) {
 
 /**
  * Landing screen: header, headline, a doodled chat drop target, explicit
- * file-picker buttons (full .zip, message_*.json files, or unzipped folder),
+ * file-picker buttons (full .zip, message JSON/HTML files, or unzipped folder),
  * export instructions, and (as children) the vault, re-import and library
  * panels. `compact` drops the illustration so returning users see their
  * panels sooner. Input is ignored while `busy`.
@@ -184,7 +184,7 @@ export default function DropZone({ onFiles, error, busy, notice, compact, header
         <div className="home-grid mx-auto w-full max-w-md px-4 pb-14 pt-8 sm:px-6 lg:max-w-5xl lg:py-12">
           <div className="home-head">
             <h1 className="home-title font-display">Your chats,<br /> back in<br /> bubbles.</h1>
-            <p className="mt-4 text-ig-text-secondary">Drop in your full Instagram export .zip or message_*.json files.</p>
+            <p className="mt-4 text-ig-text-secondary">Drop in your full Instagram export .zip (JSON or HTML) or message files.</p>
           </div>
 
           <div className="home-drop flex flex-col gap-4">
@@ -248,7 +248,7 @@ export default function DropZone({ onFiles, error, busy, notice, compact, header
                 id="btn-choose-json"
               >
                 <FileJson size={17} className="shrink-0 text-accent" aria-hidden="true" />
-                Choose JSON files
+                Choose JSON / HTML
               </button>
               <button
                 type="button"
@@ -274,12 +274,12 @@ export default function DropZone({ onFiles, error, busy, notice, compact, header
             <input
               ref={jsonInputRef}
               type="file"
-              accept=".json,application/json"
+              accept=".json,.html,.htm,application/json,text/html"
               multiple
               className="hidden"
               onChange={handleInputChange}
               id="file-input-json"
-              aria-label="Choose Instagram message JSON files"
+              aria-label="Choose Instagram message JSON or HTML files"
             />
             <input
               ref={folderInputRef}
