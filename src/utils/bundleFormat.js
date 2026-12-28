@@ -159,21 +159,22 @@ function normalizeCompiledFeed(list) {
   const items = [];
   for (const [i, entry] of list.entries()) {
     if (!entry || typeof entry !== 'object') continue;
+    const { blob: entryBlob, dataUrl, type: entryType, id, category } = entry;
     const name = normalizeMediaPath(entry.name || `media_${i}`);
     const kind = entry.kind === 'video' ? 'video' : 'image';
-    const mime = entry.type || mimeFor(name);
+    const mime = entryType || mimeFor(name);
     let blob = null;
-    if (entry.blob instanceof Blob) {
-      blob = entry.blob;
-    } else if (typeof entry.dataUrl === 'string') {
-      blob = dataUrlToBlob(entry.dataUrl, mime);
+    if (entryBlob instanceof Blob) {
+      blob = entryBlob;
+    } else if (typeof dataUrl === 'string') {
+      blob = dataUrlToBlob(dataUrl, mime);
     }
     if (!blob) continue;
     items.push({
-      id: entry.id || `feed-${i}-${name}`,
+      id: id || `feed-${i}-${name}`,
       name,
       kind,
-      category: typeof entry.category === 'string' ? entry.category : 'media',
+      category: typeof category === 'string' ? category : 'media',
       timestamp: Number.isFinite(entry.timestamp) ? entry.timestamp : 0,
       blob,
     });
