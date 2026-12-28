@@ -1,5 +1,5 @@
 import { useState } from 'react';
-import { Trash2, HardDrive, MessageCircle, Lock, ShieldCheck } from 'lucide-react';
+import { Trash2, HardDrive, MessageCircle, Lock, ShieldCheck, Download } from 'lucide-react';
 import { formatShortDate } from '../utils/layout.js';
 
 const PLATFORM = {
@@ -18,7 +18,7 @@ function formatBytes(bytes) {
  * Chats on the landing screen: encrypted ones saved in this browser, plus
  * `unsaved` ones kept in memory for this tab only.
  */
-export default function Library({ chats, storage, onOpen, onDelete, onClearAll, onLock }) {
+export default function Library({ chats, storage, onOpen, onDelete, onClearAll, onLock, onExportJson }) {
   const [confirmClear, setConfirmClear] = useState(false);
   const [confirmDelete, setConfirmDelete] = useState(null); // chat id
 
@@ -32,10 +32,19 @@ export default function Library({ chats, storage, onOpen, onDelete, onClearAll, 
           {anySaved || onLock ? 'Saved in this browser' : 'This session'}
         </h2>
         <div className="flex items-center gap-1">
+          {onExportJson && chats.length > 0 && !confirmClear && (
+            <button
+              onClick={onExportJson}
+              className="flex min-h-9 items-center gap-1 rounded-full px-2.5 py-2 text-xs text-accent hover:bg-ig-surface-hover sm:py-1"
+              id="btn-library-export"
+            >
+              <Download size={12} /> Export JSON
+            </button>
+          )}
           {onLock && !confirmClear && (
             <button
               onClick={onLock}
-              className="flex items-center gap-1 rounded-full px-2.5 py-2 text-xs text-ig-text-tertiary hover:bg-ig-surface-hover hover:text-ig-text-primary sm:py-1"
+              className="flex min-h-9 items-center gap-1 rounded-full px-2.5 py-2 text-xs text-ig-text-tertiary hover:bg-ig-surface-hover hover:text-ig-text-primary sm:py-1"
               id="btn-lock"
             >
               <Lock size={12} /> Lock

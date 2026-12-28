@@ -1,308 +1,629 @@
-import { useState } from 'react';
+import { useState, useMemo, useRef, useEffect, useCallback, useDeferredValue } from 'react';
 import {
   Home,
   Send,
   Search,
-  Compass,
   Clapperboard,
-  Heart,
-  PlusSquare,
-  Menu,
-  Phone,
-  Video,
-  Info,
-  Edit3,
-  Image as ImageIcon,
-  Mic,
-  Smile,
-  Sticker,
-  ArrowLeft,
+  Upload,
   Download,
+  LogOut,
+  ArrowLeft,
+  ArrowRightLeft,
+  Clock,
+  ChevronDown,
+  LayoutList,
+  UserRound,
 } from 'lucide-react';
 import ChatView from './ChatView.jsx';
+import ChatToolbar from './ChatToolbar.jsx';
+import ThemePicker from './ThemePicker.jsx';
+import InstaFeed from './InstaFeed.jsx';
 import { MediaContext } from '../hooks/useMediaUrl.js';
+import { findIndexAtOrAfter, formatShortDate } from '../utils/layout.js';
 
-export default function InstaWebLayout({
-  activeChat,
-  chatsList, // all available chats in library/session
-  onSelectChat,
-  onBackToLibrary,
-  onExportJson,
-  showTimestamps,
-}) {
-  const [sidebarSearch, setSidebarSearch] = useState('');
-  const [messageInput, setMessageInput] = useState('');
-
-  const meta = activeChat?.meta;
-  const messages = activeChat
-    ? activeChat.messages.map((m) => ({
-        ...m,
-        isSent: m.type !== 'System' && m.sender === meta.you,
-      }))
-    : [];
-
-  const filteredChats = chatsList.filter((c) =>
-    c.title.toLowerCase().includes(sidebarSearch.toLowerCase())
-  );
-
+function InstagramGlyph({ size = 22 }) {
   return (
-    <MediaContext value={activeChat?.media}>
-      <div className="flex h-full w-full bg-ig-bg text-ig-text-primary overflow-hidden">
-        {/* 1. Far Left Instagram Nav Rail */}
-        <nav aria-label="Instagram Navigation" className="hidden md:flex flex-col justify-between border-r border-ig-border bg-ig-bg px-3 py-6 shrink-0 w-18 select-none">
-          <div className="flex flex-col items-center gap-7">
-            <div className="flex h-10 w-10 items-center justify-center rounded-xl bg-gradient-to-tr from-yellow-500 via-red-500 to-purple-600 text-white shadow-md">
-              <InstagramIcon size={24} />
-            </div>
-            <div className="flex flex-col gap-6 text-ig-text-primary">
-              <button className="flex h-11 w-11 items-center justify-center rounded-xl hover:bg-ig-surface-hover transition-colors" title="Home" aria-label="Home">
-                <Home size={24} />
-              </button>
-              <button className="flex h-11 w-11 items-center justify-center rounded-xl bg-ig-surface-hover text-white transition-colors relative" title="Messages" aria-label="Messages">
-                <Send size={24} className="rotate-[-15deg]" />
-                <span className="absolute top-2 right-2 flex h-4 w-4 items-center justify-center rounded-full bg-red-500 text-[10px] font-bold text-white">5</span>
-              </button>
-              <button className="flex h-11 w-11 items-center justify-center rounded-xl hover:bg-ig-surface-hover transition-colors" title="Search" aria-label="Search">
-                <Search size={24} />
-              </button>
-              <button className="flex h-11 w-11 items-center justify-center rounded-xl hover:bg-ig-surface-hover transition-colors" title="Explore" aria-label="Explore">
-                <Compass size={24} />
-              </button>
-              <button className="flex h-11 w-11 items-center justify-center rounded-xl hover:bg-ig-surface-hover transition-colors" title="Reels" aria-label="Reels">
-                <Clapperboard size={24} />
-              </button>
-              <button className="flex h-11 w-11 items-center justify-center rounded-xl hover:bg-ig-surface-hover transition-colors" title="Notifications" aria-label="Notifications">
-                <Heart size={24} />
-              </button>
-              <button className="flex h-11 w-11 items-center justify-center rounded-xl hover:bg-ig-surface-hover transition-colors" title="Create" aria-label="Create">
-                <PlusSquare size={24} />
-              </button>
-            </div>
-          </div>
-          <div className="flex flex-col items-center gap-5">
-            <button
-              onClick={onExportJson}
-              className="flex h-11 w-11 items-center justify-center rounded-xl bg-accent/20 text-accent hover:bg-accent/30 transition-colors"
-              title="Export Clean JSON"
-              aria-label="Export Clean JSON"
-            >
-              <Download size={22} />
-            </button>
-            <button className="flex h-11 w-11 items-center justify-center rounded-xl hover:bg-ig-surface-hover transition-colors" title="Profile" aria-label="Profile">
-              <div className="h-7 w-7 rounded-full bg-gradient-to-tr from-purple-500 to-pink-500 flex items-center justify-center text-xs font-bold text-white">
-                {meta?.you?.[0]?.toUpperCase() || 'R'}
-              </div>
-            </button>
-            <button className="flex h-11 w-11 items-center justify-center rounded-xl hover:bg-ig-surface-hover transition-colors" title="More" aria-label="More">
-              <Menu size={24} />
-            </button>
-          </div>
-        </nav>
-
-        {/* 2. Inbox Sidebar (Chat List) */}
-        <aside aria-label="Chat List" className={`w-full md:w-96 flex flex-col border-r border-ig-border bg-ig-bg shrink-0 ${activeChat ? 'hidden md:flex' : 'flex'}`}>
-          {/* Header */}
-          <div className="flex items-center justify-between px-5 py-4 border-b border-ig-border/60">
-            <div className="flex items-center gap-2">
-              <h1 className="text-xl font-bold tracking-tight text-ig-text-primary">
-                {meta?.you || '_r_vasudevv'}
-              </h1>
-              <span className="text-xs text-ig-text-tertiary">▼</span>
-            </div>
-            <div className="flex items-center gap-3">
-              <button
-                onClick={onBackToLibrary}
-                className="text-xs font-medium text-accent hover:underline"
-              >
-                Upload / Files
-              </button>
-              <button className="flex h-9 w-9 items-center justify-center rounded-full hover:bg-ig-surface-hover text-ig-text-primary" title="New message" aria-label="New message">
-                <Edit3 size={20} />
-              </button>
-            </div>
-          </div>
-
-          {/* Search box */}
-          <div className="px-4 py-3">
-            <div className="flex items-center gap-2 rounded-xl bg-ig-surface px-3.5 py-2 text-ig-text-secondary border border-ig-border/40 focus-within:border-accent">
-              <Search size={16} className="text-ig-text-tertiary" />
-              <input
-                type="text"
-                placeholder="Search chats"
-                value={sidebarSearch}
-                onChange={(e) => setSidebarSearch(e.target.value)}
-                className="w-full bg-transparent text-sm text-ig-text-primary placeholder:text-ig-text-tertiary focus:outline-none"
-              />
-            </div>
-          </div>
-
-          {/* Stories / Notes row */}
-          <div className="flex gap-4 px-4 py-2 overflow-x-auto scrollbar-none border-b border-ig-border/40">
-            {[
-              { name: 'Your note', text: 'Current obsession...' },
-              { name: 'Muhammed Raz...', text: "Where'd Al..." },
-              { name: 'Anuketh Siva', text: 'The Aftern...' },
-              { name: 'zahral', text: 'No Si...' },
-            ].map((story, i) => (
-              <div key={i} className="flex flex-col items-center gap-1 shrink-0 cursor-pointer">
-                <div className="relative h-16 w-16 rounded-full p-[2px] bg-gradient-to-tr from-yellow-500 via-red-500 to-purple-600">
-                  <div className="h-full w-full rounded-full bg-ig-surface flex items-center justify-center text-xs font-bold text-ig-text-primary border-2 border-ig-bg">
-                    {story.name[0]}
-                  </div>
-                </div>
-                <span className="text-[11px] text-ig-text-tertiary truncate w-16 text-center">{story.name}</span>
-              </div>
-            ))}
-          </div>
-
-          {/* Messages & Requests tab header */}
-          <div className="flex items-center justify-between px-5 pt-3 pb-1">
-            <span className="text-sm font-semibold text-ig-text-primary">Messages</span>
-            <button className="text-xs font-semibold text-ig-text-tertiary hover:text-ig-text-primary">Requests (1)</button>
-          </div>
-
-          {/* Chats list */}
-          <div className="flex-1 overflow-y-auto divide-y divide-ig-border/20">
-            {filteredChats.length === 0 ? (
-              <div className="p-8 text-center text-sm text-ig-text-tertiary">
-                No chats found. Upload an Instagram export or select FILES/0.json.
-              </div>
-            ) : (
-              filteredChats.map((c) => {
-                const isSelected = activeChat?.meta?.id === c.id;
-                return (
-                  <div
-                    key={c.id}
-                    onClick={() => onSelectChat(c.id)}
-                    className={`flex items-center gap-3 px-5 py-3 cursor-pointer transition-colors ${
-                      isSelected ? 'bg-ig-surface-elevated' : 'hover:bg-ig-surface/50'
-                    }`}
-                  >
-                    <div className="relative h-12 w-12 shrink-0 rounded-full bg-gradient-to-tr from-ig-gradient-start to-ig-gradient-end flex items-center justify-center text-base font-bold text-white shadow">
-                      {c.title[0]?.toUpperCase()}
-                      <span className="absolute bottom-0 right-0 h-3.5 w-3.5 rounded-full bg-green-500 border-2 border-ig-bg" />
-                    </div>
-                    <div className="min-w-0 flex-1">
-                      <div className="flex items-center justify-between">
-                        <h2 className="text-sm font-semibold text-ig-text-primary truncate">{c.title}</h2>
-                        <span className="text-[11px] text-ig-text-tertiary shrink-0">1m</span>
-                      </div>
-                      <p className="text-xs text-ig-text-secondary truncate mt-0.5">
-                        {c.messageCount ? `${c.messageCount} messages · ${c.platform}` : 'Tap to open chat'}
-                      </p>
-                    </div>
-                    <span className="h-2 w-2 rounded-full bg-blue-500 shrink-0" />
-                  </div>
-                );
-              })
-            )}
-          </div>
-        </aside>
-
-        {/* 3. Active Chat Pane (Right) */}
-        <main className={`flex-1 flex flex-col bg-ig-bg overflow-hidden ${!activeChat ? 'hidden md:flex' : 'flex'}`}>
-          {activeChat ? (
-            <>
-              {/* Chat Header */}
-              <header className="flex items-center justify-between px-5 py-3 border-b border-ig-border bg-ig-bg shrink-0">
-                <div className="flex items-center gap-3">
-                  <button
-                    onClick={onBackToLibrary}
-                    className="md:hidden flex h-9 w-9 items-center justify-center rounded-full hover:bg-ig-surface-hover text-ig-text-primary"
-                    aria-label="Back to chat list"
-                  >
-                    <ArrowLeft size={20} />
-                  </button>
-                  <div className="h-10 w-10 rounded-full bg-gradient-to-tr from-ig-gradient-start to-ig-gradient-end flex items-center justify-center text-sm font-bold text-white">
-                    {meta.title[0]?.toUpperCase()}
-                  </div>
-                  <div>
-                    <h2 className="text-sm font-semibold text-ig-text-primary">{meta.title}</h2>
-                    <p className="text-[11px] text-ig-text-tertiary">{meta.title.toLowerCase()}_hhhh</p>
-                  </div>
-                </div>
-
-                <div className="flex items-center gap-4 text-ig-text-primary">
-                  <button className="h-9 w-9 flex items-center justify-center rounded-full hover:bg-ig-surface-hover" title="Start voice call" aria-label="Start voice call">
-                    <Phone size={20} />
-                  </button>
-                  <button className="h-9 w-9 flex items-center justify-center rounded-full hover:bg-ig-surface-hover" title="Start video call" aria-label="Start video call">
-                    <Video size={20} />
-                  </button>
-                  <button className="h-9 w-9 flex items-center justify-center rounded-full hover:bg-ig-surface-hover" title="Details" aria-label="Details">
-                    <Info size={20} />
-                  </button>
-                  <button
-                    onClick={onExportJson}
-                    className="hidden sm:flex items-center gap-1.5 rounded-lg bg-accent/15 px-3 py-1.5 text-xs font-semibold text-accent hover:bg-accent/25 transition-colors"
-                  >
-                    <Download size={14} />
-                    <span>Export JSON</span>
-                  </button>
-                </div>
-              </header>
-
-              {/* Chat Messages View */}
-              <ChatView
-                messages={messages}
-                showTimestamps={showTimestamps}
-                invertedView={false}
-                isGroup={meta.participants.length > 2}
-                searchQuery=""
-                matchSet={new Set()}
-                activeMatch={-1}
-              />
-
-              {/* Bottom Message Input Bar */}
-              <div className="p-4 border-t border-ig-border bg-ig-bg shrink-0">
-                <div className="flex items-center gap-3 rounded-full border border-ig-border bg-ig-surface px-4 py-2.5">
-                  <button className="text-ig-text-tertiary hover:text-ig-text-primary transition-colors" title="Emoji" aria-label="Emoji">
-                    <Smile size={22} />
-                  </button>
-                  <input
-                    type="text"
-                    placeholder="Message..."
-                    value={messageInput}
-                    onChange={(e) => setMessageInput(e.target.value)}
-                    className="flex-1 bg-transparent text-sm text-ig-text-primary placeholder:text-ig-text-tertiary focus:outline-none"
-                  />
-                  <div className="flex items-center gap-3 text-ig-text-tertiary">
-                    <button className="hover:text-ig-text-primary transition-colors" title="Voice note" aria-label="Voice note">
-                      <Mic size={20} />
-                    </button>
-                    <button className="hover:text-ig-text-primary transition-colors" title="Upload photo or video" aria-label="Upload photo or video">
-                      <ImageIcon size={20} />
-                    </button>
-                    <button className="hover:text-ig-text-primary transition-colors" title="Sticker" aria-label="Sticker">
-                      <Sticker size={20} />
-                    </button>
-                  </div>
-                </div>
-              </div>
-            </>
-          ) : (
-            <div className="flex-1 flex flex-col items-center justify-center p-8 text-center">
-              <div className="flex h-20 w-20 items-center justify-center rounded-full border-2 border-ig-border mb-4 text-ig-text-tertiary">
-                <Send size={36} className="rotate-[-15deg]" />
-              </div>
-              <h2 className="text-xl font-semibold text-ig-text-primary">Your Messages</h2>
-              <p className="text-sm text-ig-text-tertiary mt-1 max-w-sm">
-                Send private photos and messages to a friend or group. Select a chat from the sidebar or upload an export.
-              </p>
-            </div>
-          )}
-        </main>
-      </div>
-    </MediaContext>
-  );
-}
-
-function InstagramIcon({ size }) {
-  return (
-    <svg width={size} height={size} viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
+    <svg width={size} height={size} viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
       <rect width="20" height="20" x="2" y="2" rx="5" ry="5" />
       <path d="M16 11.37A4 4 0 1 1 12.63 8 4 4 0 0 1 16 11.37z" />
       <line x1="17.5" x2="17.51" y1="6.5" y2="6.5" />
     </svg>
+  );
+}
+
+function previewText(chat) {
+  if (chat.lastPreview) return chat.lastPreview;
+  if (chat.messageCount > 0) return `${chat.messageCount.toLocaleString()} messages`;
+  return 'No messages';
+}
+
+function NavButton({ active, onClick, icon: Icon, label, id }) {
+  return (
+    <button
+      type="button"
+      onClick={onClick}
+      className={`flex h-12 w-12 items-center justify-center rounded-xl transition-colors ${
+        active
+          ? 'bg-ig-surface-hover text-ig-text-primary'
+          : 'text-ig-text-secondary hover:bg-ig-surface-hover hover:text-ig-text-primary'
+      }`}
+      title={label}
+      aria-label={label}
+      aria-current={active ? 'page' : undefined}
+      id={id}
+    >
+      <Icon size={22} />
+    </button>
+  );
+}
+
+/**
+ * Instagram Web-style DM & non-chat media layout.
+ * Uses only real imported data (zero hardcoded users, notes, or badges).
+ */
+export default function InstaWebLayout({
+  activeChat,
+  chatsList,
+  feedMedia,
+  feedTotalCount,
+  onSelectChat,
+  onClearActiveChat,
+  onSetYou,
+  onSwitchToClassic,
+  onUpload,
+  onExportJson,
+  onLogout,
+  logoutLabel,
+  showTimestamps,
+  onToggleTimestamps,
+  invertedView,
+  onToggleInverted,
+  searchOpen,
+  onSearchOpenChange,
+}) {
+  const [tab, setTab] = useState('messages'); // 'home' | 'messages' | 'reels'
+  const [sidebarSearch, setSidebarSearch] = useState('');
+  const [query, setQuery] = useState('');
+  const deferredQuery = useDeferredValue(query);
+  const chatRef = useRef(null);
+
+  const meta = activeChat?.meta ?? null;
+  const messages = useMemo(
+    () => (activeChat
+      ? activeChat.messages.map((m) => ({
+          ...m,
+          isSent: m.type !== 'System' && m.sender === meta.you,
+        }))
+      : []),
+    [activeChat, meta],
+  );
+
+  // Derive the account owner label purely from loaded chats
+  const accountLabel = useMemo(() => {
+    const counts = new Map();
+    for (const chat of chatsList) {
+      if (chat.youConfident && chat.you) {
+        counts.set(chat.you, (counts.get(chat.you) || 0) + 1);
+      }
+    }
+    const ranked = [...counts.entries()].sort((a, b) => b[1] - a[1]);
+    return ranked[0]?.[0] || 'Messages';
+  }, [chatsList]);
+
+  const filteredChats = useMemo(() => {
+    const q = sidebarSearch.trim().toLowerCase();
+    if (!q) return chatsList;
+    return chatsList.filter((c) => c.title.toLowerCase().includes(q));
+  }, [chatsList, sidebarSearch]);
+
+  // Message search inside the active chat
+  const lowerContents = useMemo(
+    () => messages.map((m) => (m.content || '').toLowerCase()),
+    [messages],
+  );
+  const needle = searchOpen && tab === 'messages' ? deferredQuery.trim().toLowerCase() : '';
+  const matches = useMemo(() => {
+    if (!needle) return [];
+    const found = [];
+    for (let i = 0; i < lowerContents.length; i++) {
+      if (lowerContents[i].includes(needle)) found.push(i);
+    }
+    return found;
+  }, [needle, lowerContents]);
+  const matchSet = useMemo(() => new Set(matches), [matches]);
+  const [cursor, setCursor] = useState({ needle: '', pos: 0 });
+  const matchPos = cursor.needle === needle ? cursor.pos : matches.length - 1;
+  const activeMatch = matches.length > 0 ? matches[matchPos] : -1;
+
+  useEffect(() => {
+    if (activeMatch >= 0) chatRef.current?.scrollToIndex(activeMatch);
+  }, [activeMatch]);
+
+  const step = useCallback((delta) => {
+    if (matches.length === 0) return;
+    const pos = (matchPos + delta + matches.length) % matches.length;
+    setCursor({ needle, pos });
+  }, [matches.length, matchPos, needle]);
+
+  const closeSearch = useCallback(() => {
+    onSearchOpenChange(false);
+    setQuery('');
+  }, [onSearchOpenChange]);
+
+  const jumpToDate = useCallback((value) => {
+    const [y, m, d] = value.split('-').map(Number);
+    const index = findIndexAtOrAfter(messages, new Date(y, m - 1, d).getTime());
+    chatRef.current?.scrollToIndex(index);
+  }, [messages]);
+
+  const youKnown = meta ? meta.participants.includes(meta.you) : false;
+  const showingFeed = tab === 'home' || tab === 'reels';
+
+  return (
+    <MediaContext value={activeChat?.media}>
+      <div className="flex h-full w-full flex-col overflow-hidden bg-ig-bg text-ig-text-primary md:flex-row">
+        {/* Desktop left nav rail */}
+        <nav
+          aria-label="Instagram Navigation"
+          className="hidden shrink-0 flex-col justify-between border-r border-ig-border bg-ig-bg px-2 py-5 md:flex"
+        >
+          <div className="flex flex-col items-center gap-5">
+            <button
+              type="button"
+              onClick={() => setTab('home')}
+              className="flex h-11 w-11 items-center justify-center rounded-xl ig-gradient text-white shadow-sm"
+              title="THE_RISHIKESH_FILES Home"
+              aria-label="THE_RISHIKESH_FILES Home"
+            >
+              <InstagramGlyph size={22} />
+            </button>
+            <div className="flex flex-col gap-2">
+              <NavButton
+                active={tab === 'home'}
+                onClick={() => setTab('home')}
+                icon={Home}
+                label="Home feed (non-chat media)"
+                id="nav-home"
+              />
+              <NavButton
+                active={tab === 'messages'}
+                onClick={() => setTab('messages')}
+                icon={Send}
+                label="Messages"
+                id="nav-messages"
+              />
+              <NavButton
+                active={tab === 'reels'}
+                onClick={() => setTab('reels')}
+                icon={Clapperboard}
+                label="Reels (non-chat videos)"
+                id="nav-reels"
+              />
+            </div>
+          </div>
+
+          <div className="flex flex-col items-center gap-2">
+            <NavButton
+              active={false}
+              onClick={onUpload}
+              icon={Upload}
+              label="Upload new files"
+              id="nav-upload"
+            />
+            <NavButton
+              active={false}
+              onClick={onExportJson}
+              icon={Download}
+              label="Export compiled JSON"
+              id="nav-export-json"
+            />
+            <NavButton
+              active={false}
+              onClick={onSwitchToClassic}
+              icon={LayoutList}
+              label="Switch to Classic UI"
+              id="nav-classic-ui"
+            />
+            <ThemePicker />
+            <NavButton
+              active={false}
+              onClick={onLogout}
+              icon={LogOut}
+              label={logoutLabel}
+              id="nav-logout"
+            />
+          </div>
+        </nav>
+
+        {/* Main area */}
+        {showingFeed ? (
+          <div className="flex min-h-0 flex-1 flex-col">
+            <header className="flex shrink-0 items-center justify-between gap-2 border-b border-ig-border px-4 py-2.5 md:hidden">
+              <span className="truncate font-display text-sm font-bold text-ig-text-primary">
+                THE_RISHIKESH_FILES
+              </span>
+              <div className="flex items-center gap-1">
+                <button
+                  type="button"
+                  onClick={onSwitchToClassic}
+                  className="flex h-10 items-center gap-1 rounded-full px-2.5 text-xs text-ig-text-secondary hover:bg-ig-surface-hover"
+                  aria-label="Switch to Classic UI"
+                >
+                  <LayoutList size={15} />
+                  Classic
+                </button>
+                <button
+                  type="button"
+                  onClick={onLogout}
+                  className="flex h-10 w-10 items-center justify-center rounded-full text-ig-text-secondary hover:bg-ig-surface-hover"
+                  aria-label={logoutLabel}
+                >
+                  <LogOut size={16} />
+                </button>
+              </div>
+            </header>
+            <InstaFeed
+              feedMedia={feedMedia}
+              feedTotalCount={feedTotalCount}
+              mode={tab}
+              onUpload={onUpload}
+            />
+          </div>
+        ) : (
+          <div className="flex min-h-0 flex-1 overflow-hidden">
+            {/* Inbox sidebar */}
+            <aside
+              aria-label="Conversations"
+              className={`min-h-0 w-full shrink-0 flex-col border-r border-ig-border bg-ig-bg md:w-80 lg:w-96 ${
+                activeChat ? 'hidden md:flex' : 'flex'
+              }`}
+            >
+              <div className="flex shrink-0 items-center justify-between gap-2 border-b border-ig-border/70 px-4 py-3.5">
+                <h1 className="min-w-0 truncate text-lg font-bold tracking-tight text-ig-text-primary">
+                  {accountLabel}
+                </h1>
+                <div className="flex shrink-0 items-center gap-1">
+                  <button
+                    type="button"
+                    onClick={onUpload}
+                    className="flex h-10 items-center gap-1 rounded-full px-2.5 text-xs font-medium text-accent hover:bg-ig-surface-hover"
+                    id="btn-sidebar-upload"
+                  >
+                    <Upload size={14} />
+                    Upload
+                  </button>
+                  <button
+                    type="button"
+                    onClick={onSwitchToClassic}
+                    className="flex h-10 items-center gap-1 rounded-full px-2.5 text-xs text-ig-text-secondary hover:bg-ig-surface-hover md:hidden"
+                    aria-label="Switch to Classic UI"
+                  >
+                    <LayoutList size={14} />
+                  </button>
+                  <button
+                    type="button"
+                    onClick={onLogout}
+                    className="flex h-10 w-10 items-center justify-center rounded-full text-ig-text-secondary hover:bg-ig-surface-hover md:hidden"
+                    aria-label={logoutLabel}
+                  >
+                    <LogOut size={16} />
+                  </button>
+                </div>
+              </div>
+
+              <div className="shrink-0 px-3 py-2.5">
+                <div className="flex items-center gap-2 rounded-xl border border-ig-border/50 bg-ig-surface px-3 py-2 focus-within:border-accent">
+                  <Search size={15} className="shrink-0 text-ig-text-tertiary" />
+                  <input
+                    type="text"
+                    placeholder="Search chats"
+                    value={sidebarSearch}
+                    onChange={(e) => setSidebarSearch(e.target.value)}
+                    className="w-full bg-transparent text-sm text-ig-text-primary placeholder:text-ig-text-tertiary focus:outline-none"
+                    aria-label="Search chats"
+                  />
+                </div>
+              </div>
+
+              <div className="flex shrink-0 items-center justify-between px-4 pb-1.5 pt-1">
+                <span className="text-xs font-semibold uppercase tracking-wide text-ig-text-secondary">
+                  Messages ({chatsList.length})
+                </span>
+                {chatsList.length > 0 && (
+                  <button
+                    type="button"
+                    onClick={onExportJson}
+                    className="flex min-h-8 items-center gap-1 text-xs font-medium text-accent hover:underline"
+                    id="btn-sidebar-export"
+                  >
+                    <Download size={12} />
+                    JSON
+                  </button>
+                )}
+              </div>
+
+              <div className="min-h-0 flex-1 overflow-y-auto overscroll-contain pb-16 md:pb-3">
+                {filteredChats.length === 0 ? (
+                  <div className="flex flex-col items-center justify-center gap-3 p-8 text-center">
+                    <p className="text-sm text-ig-text-tertiary">
+                      {chatsList.length === 0
+                        ? 'No chats loaded yet. Upload an Instagram export or compiled JSON file.'
+                        : 'No chats match your search.'}
+                    </p>
+                    {chatsList.length === 0 && (
+                      <button
+                        type="button"
+                        onClick={onUpload}
+                        className="flex min-h-11 items-center gap-2 rounded-xl bg-accent-solid px-4 py-2 text-xs font-semibold text-white"
+                      >
+                        <Upload size={14} />
+                        Import files
+                      </button>
+                    )}
+                  </div>
+                ) : (
+                  <ul className="divide-y divide-ig-border/20">
+                    {filteredChats.map((c) => {
+                      const isSelected = meta?.id === c.id;
+                      return (
+                        <li key={c.id}>
+                          <button
+                            type="button"
+                            onClick={() => onSelectChat(c.id)}
+                            className={`flex w-full items-center gap-3 px-4 py-3 text-left transition-colors ${
+                              isSelected ? 'bg-ig-surface-elevated' : 'hover:bg-ig-surface/60'
+                            }`}
+                          >
+                            <div className="flex h-12 w-12 shrink-0 items-center justify-center rounded-full ig-gradient text-base font-semibold text-white">
+                              {(c.title || '?').charAt(0).toUpperCase()}
+                            </div>
+                            <div className="min-w-0 flex-1">
+                              <div className="flex items-center justify-between gap-2">
+                                <span className="truncate text-sm font-semibold text-ig-text-primary">
+                                  {c.title}
+                                </span>
+                                {c.lastTs > 0 && (
+                                  <span className="shrink-0 text-[11px] text-ig-text-tertiary">
+                                    {formatShortDate(c.lastTs)}
+                                  </span>
+                                )}
+                              </div>
+                              <p className="mt-0.5 truncate text-xs text-ig-text-secondary">
+                                {previewText(c)}
+                              </p>
+                            </div>
+                          </button>
+                        </li>
+                      );
+                    })}
+                  </ul>
+                )}
+              </div>
+            </aside>
+
+            {/* Active chat pane */}
+            <main
+              className={`min-h-0 flex-1 flex-col overflow-hidden bg-ig-bg ${
+                activeChat ? 'flex' : 'hidden md:flex'
+              }`}
+            >
+              {activeChat ? (
+                <>
+                  <header className="flex shrink-0 items-center justify-between gap-2 border-b border-ig-border bg-ig-bg px-3 py-2.5 sm:px-5">
+                    <div className="flex min-w-0 items-center gap-2.5">
+                      <button
+                        type="button"
+                        onClick={onClearActiveChat}
+                        className="flex h-10 w-10 shrink-0 items-center justify-center rounded-full text-ig-text-primary hover:bg-ig-surface-hover md:hidden"
+                        aria-label="Back to messages"
+                      >
+                        <ArrowLeft size={20} />
+                      </button>
+                      <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-full ig-gradient text-sm font-semibold text-white">
+                        {(meta.title || '?').charAt(0).toUpperCase()}
+                      </div>
+                      <div className="min-w-0">
+                        <h2 className="truncate text-sm font-semibold text-ig-text-primary">
+                          {meta.participants.length <= 2
+                            ? meta.title
+                            : `${meta.title} · ${meta.participants.length} participants`}
+                        </h2>
+                        {meta.participants.length > 1 && (
+                          <label className="relative flex w-fit max-w-full items-center gap-1 rounded text-[11px] text-ig-text-tertiary">
+                            <span className="shrink-0">You are</span>
+                            <span className="truncate text-ig-text-secondary">
+                              {youKnown ? meta.you : '—'}
+                            </span>
+                            <ChevronDown size={12} className="shrink-0" />
+                            <select
+                              value={youKnown ? meta.you : ''}
+                              onChange={(e) => onSetYou(e.target.value)}
+                              className="absolute inset-0 h-full w-full cursor-pointer appearance-none text-base opacity-0"
+                              aria-label="Which participant are you?"
+                            >
+                              {!youKnown && <option value="">—</option>}
+                              {meta.participants.map((p) => (
+                                <option key={p} value={p}>{p}</option>
+                              ))}
+                            </select>
+                          </label>
+                        )}
+                      </div>
+                    </div>
+
+                    <div className="flex shrink-0 items-center gap-1">
+                      <button
+                        type="button"
+                        onClick={() => (searchOpen ? closeSearch() : onSearchOpenChange(true))}
+                        className={`flex h-10 w-10 items-center justify-center rounded-full transition-colors ${
+                          searchOpen ? 'bg-accent/15 text-accent' : 'text-ig-text-secondary hover:bg-ig-surface-hover hover:text-ig-text-primary'
+                        }`}
+                        aria-label="Search messages"
+                        title="Search messages"
+                      >
+                        <Search size={18} />
+                      </button>
+                      <button
+                        type="button"
+                        onClick={onToggleInverted}
+                        className={`flex h-10 w-10 items-center justify-center rounded-full transition-colors ${
+                          invertedView ? 'bg-accent/15 text-accent' : 'text-ig-text-secondary hover:bg-ig-surface-hover hover:text-ig-text-primary'
+                        }`}
+                        aria-label="Swap sides"
+                        title="Swap sides"
+                      >
+                        <ArrowRightLeft size={18} />
+                      </button>
+                      <button
+                        type="button"
+                        onClick={onToggleTimestamps}
+                        className={`flex h-10 w-10 items-center justify-center rounded-full transition-colors ${
+                          showTimestamps ? 'bg-accent/15 text-accent' : 'text-ig-text-secondary hover:bg-ig-surface-hover hover:text-ig-text-primary'
+                        }`}
+                        aria-label="Toggle timestamps"
+                        title="Toggle timestamps"
+                      >
+                        <Clock size={18} />
+                      </button>
+                    </div>
+                  </header>
+
+                  {searchOpen && (
+                    <ChatToolbar
+                      query={query}
+                      onQueryChange={setQuery}
+                      matchCount={matches.length}
+                      matchPos={matchPos}
+                      onNext={() => step(-1)}
+                      onPrev={() => step(1)}
+                      onClose={closeSearch}
+                      firstTs={meta.firstTs}
+                      lastTs={meta.lastTs}
+                      onJumpToDate={jumpToDate}
+                    />
+                  )}
+
+                  {!meta.youConfident && meta.participants.length > 1 && (
+                    <div className="flex shrink-0 flex-wrap items-center gap-2 border-b border-ig-border bg-ig-surface px-4 py-2">
+                      <UserRound size={15} className="text-accent" />
+                      <span className="text-xs text-ig-text-primary">Which one is you?</span>
+                      {meta.participants.slice(0, 8).map((p) => (
+                        <button
+                          key={p}
+                          type="button"
+                          onClick={() => onSetYou(p)}
+                          className="min-h-8 rounded-full border border-ig-border px-3 py-1 text-xs text-ig-text-secondary hover:border-accent hover:text-ig-text-primary"
+                        >
+                          {p}
+                        </button>
+                      ))}
+                    </div>
+                  )}
+
+                  <ChatView
+                    ref={chatRef}
+                    messages={messages}
+                    showTimestamps={showTimestamps}
+                    invertedView={invertedView}
+                    isGroup={meta.participants.length > 2}
+                    searchQuery={needle}
+                    matchSet={matchSet}
+                    activeMatch={activeMatch}
+                  />
+                </>
+              ) : (
+                <div className="flex flex-1 flex-col items-center justify-center p-8 text-center">
+                  <div className="mb-4 flex h-20 w-20 items-center justify-center rounded-full border-2 border-ig-border text-ig-text-tertiary">
+                    <Send size={34} className="-rotate-12" />
+                  </div>
+                  <h2 className="text-xl font-semibold text-ig-text-primary">Your Messages</h2>
+                  <p className="mt-1 max-w-sm text-sm text-ig-text-tertiary">
+                    Select any conversation on the left, browse non-chat media in Home, or upload an export.
+                  </p>
+                  <div className="mt-5 flex flex-wrap justify-center gap-2.5">
+                    <button
+                      type="button"
+                      onClick={onUpload}
+                      className="flex min-h-11 items-center gap-2 rounded-xl bg-accent-solid px-4 py-2 text-sm font-semibold text-white"
+                    >
+                      <Upload size={16} />
+                      Upload files
+                    </button>
+                    <button
+                      type="button"
+                      onClick={onSwitchToClassic}
+                      className="flex min-h-11 items-center gap-2 rounded-xl border border-ig-border px-4 py-2 text-sm font-medium text-ig-text-primary hover:bg-ig-surface-hover"
+                    >
+                      <LayoutList size={16} />
+                      Classic UI
+                    </button>
+                  </div>
+                </div>
+              )}
+            </main>
+          </div>
+        )}
+
+        {/* Mobile bottom nav bar */}
+        <nav
+          aria-label="Mobile Navigation"
+          className={`flex shrink-0 items-center justify-around border-t border-ig-border bg-ig-bg px-2 py-1 md:hidden ${
+            tab === 'messages' && activeChat ? 'hidden' : 'flex'
+          }`}
+        >
+          <button
+            type="button"
+            onClick={() => setTab('home')}
+            className={`flex h-12 flex-1 flex-col items-center justify-center gap-0.5 text-[10px] ${
+              tab === 'home' ? 'text-ig-text-primary' : 'text-ig-text-tertiary'
+            }`}
+            aria-label="Home"
+          >
+            <Home size={20} />
+            Home
+          </button>
+          <button
+            type="button"
+            onClick={() => setTab('reels')}
+            className={`flex h-12 flex-1 flex-col items-center justify-center gap-0.5 text-[10px] ${
+              tab === 'reels' ? 'text-ig-text-primary' : 'text-ig-text-tertiary'
+            }`}
+            aria-label="Reels"
+          >
+            <Clapperboard size={20} />
+            Reels
+          </button>
+          <button
+            type="button"
+            onClick={() => setTab('messages')}
+            className={`flex h-12 flex-1 flex-col items-center justify-center gap-0.5 text-[10px] ${
+              tab === 'messages' ? 'text-ig-text-primary' : 'text-ig-text-tertiary'
+            }`}
+            aria-label="Messages"
+          >
+            <Send size={20} />
+            Messages
+          </button>
+          <button
+            type="button"
+            onClick={onUpload}
+            className="flex h-12 flex-1 flex-col items-center justify-center gap-0.5 text-[10px] text-ig-text-tertiary"
+            aria-label="Upload"
+          >
+            <Upload size={20} />
+            Upload
+          </button>
+          <button
+            type="button"
+            onClick={onExportJson}
+            className="flex h-12 flex-1 flex-col items-center justify-center gap-0.5 text-[10px] text-ig-text-tertiary"
+            aria-label="Export JSON"
+          >
+            <Download size={20} />
+            Export
+          </button>
+        </nav>
+      </div>
+    </MediaContext>
   );
 }

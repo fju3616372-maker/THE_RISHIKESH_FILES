@@ -1,5 +1,5 @@
 import { useState, useCallback, useRef, useEffect, useMemo, useDeferredValue } from 'react';
-import { ArrowLeft, Clock, ArrowRightLeft, Search, UserRound, ChevronDown } from 'lucide-react';
+import { ArrowLeft, Clock, ArrowRightLeft, Search, UserRound, ChevronDown, LayoutGrid, Download } from 'lucide-react';
 import ChatView from './ChatView.jsx';
 import StatsBar from './StatsBar.jsx';
 import ChatToolbar from './ChatToolbar.jsx';
@@ -22,6 +22,8 @@ export default function ChatScreen({
   onToggleInverted,
   searchOpen,
   onSearchOpenChange,
+  onSwitchToInstaUi,
+  onExportJson,
 }) {
   const { meta } = active;
   const chatRef = useRef(null);
@@ -102,6 +104,8 @@ export default function ChatScreen({
           onToggleInverted={onToggleInverted}
           searchOpen={searchOpen}
           onToggleSearch={() => (searchOpen ? closeSearch() : onSearchOpenChange(true))}
+          onSwitchToInstaUi={onSwitchToInstaUi}
+          onExportJson={onExportJson}
         />
 
         {searchOpen && (
@@ -203,6 +207,8 @@ function ChatHeader({
   onToggleInverted,
   searchOpen,
   onToggleSearch,
+  onSwitchToInstaUi,
+  onExportJson,
 }) {
   const otherName =
     participants.length <= 2
@@ -279,6 +285,26 @@ function ChatHeader({
           icon={Clock}
           id="btn-timestamps"
         />
+        {onExportJson && (
+          <HeaderToggle
+            on={false}
+            onClick={onExportJson}
+            label="Export compiled JSON"
+            shortLabel="Export"
+            icon={Download}
+            id="btn-chat-export"
+          />
+        )}
+        {onSwitchToInstaUi && (
+          <HeaderToggle
+            on={false}
+            onClick={onSwitchToInstaUi}
+            label="Switch to Insta UI"
+            shortLabel="Insta UI"
+            icon={LayoutGrid}
+            id="btn-insta-ui"
+          />
+        )}
         <ThemePicker />
       </div>
     </header>

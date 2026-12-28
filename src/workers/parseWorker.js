@@ -11,19 +11,19 @@
  * the meta-tag CSP (connect-src 'none') wouldn't apply to it.
  *
  * Input:  { files: Array<{ name, relativePath?, blob }> } -- the user's File objects
- * Output: { progress } | { chats } | { error }
+ * Output: { progress } | { chats, feedMedia, feedTotalCount } | { error }
  */
 
-import { parseImport } from '../parsers/index.js';
+import { parseImportBundle } from '../parsers/index.js';
 
 self.onmessage = async (e) => {
   const { files } = e.data;
 
   try {
-    const chats = await parseImport(files, {
+    const result = await parseImportBundle(files, {
       onProgress: (progress) => self.postMessage({ progress }),
     });
-    self.postMessage({ chats });
+    self.postMessage(result);
   } catch (err) {
     self.postMessage({ error: err.message || 'Failed to parse the file.' });
   }

@@ -23,11 +23,12 @@ import {
   parseInstagramHtmlExport,
   parseInstagramIndexHtml,
 } from './instagramHtml.js';
+import { isCompiledBundle, parseCompiledBundle } from '../utils/bundleFormat.js';
 import { chatId, mimeFor } from './common.js';
 import { openZip } from './zip.js';
 
 const NOT_INSTAGRAM =
-  "This doesn't look like an Instagram export. Upload the downloaded Instagram .zip (JSON or HTML) or message_*.json / message_*.html files.";
+  "This doesn't look like an Instagram export. Upload the downloaded Instagram .zip (JSON or HTML), message_*.json / message_*.html files, or a compiled THE_RISHIKESH_FILES .json file.";
 
 const NO_MESSAGES_IN_ZIP =
   'No Instagram messages found in this .zip. Make sure you included Messages (JSON or HTML format) when requesting your Instagram export.';
@@ -38,6 +39,11 @@ const AI_THREAD_HTML_RE = /(^|\/)ai_conversations\/[^/]+\.html?$/i;
 const INDEX_HTML_RE = /(^|\/)(chats|ai_conversations)(_\w+)?\.html?$/i;
 const MESSAGES_PREFIX_RE = /(^|\/)(messages\/.*)$/i;
 const EXTERNAL_URL_RE = /^https?:\/\//i;
+const IMAGE_EXT_RE = /\.(jpe?g|png|webp|gif)$/i;
+const VIDEO_EXT_RE = /\.(mp4|mov|webm|m4v)$/i;
+const UI_ASSET_RE = /(^|\/)files\/.*\.(png|jpe?g|svg|gif)$/i;
+const MAX_FEED_ITEMS = 120;
+const MIN_FEED_BYTES = 1024;
 
 function safeDecodeUri(value) {
   try {
@@ -261,23 +267,117 @@ async function readInstagramZip(fileName, blob, onProgress) {
     throw new Error(usedFallback ? NOT_INSTAGRAM : NO_MESSAGES_IN_ZIP);
   }
 
-  return { exports, index: buildEntryIndex(files) };
+  return { exports, index: buildEntryIndex(files), files };
+}
+
+function isFeedMediaPath(path) {
+  if (!path) return false;
+  if (/(^|\/)messages\//i.test(path)) return false;
+  if (path.includes('__MACOSX') || UI_ASSET_RE.test(path)) return false;
+  return IMAGE_EXT_RE.test(path) || VIDEO_EXT_RE.test(path);
+}
+
+function inferFeedCategory(path) {
+  const lower = path.toLowerCase();
+  if (/(^|\/)reels?\//.test(lower)) return 'reels';
+  if (/(^|\/)stories\//.test(lower)) return 'stories';
+  if (/(^|\/)archived_posts?\//.test(lower)) return 'archived';
+  if (/(^|\/)profile\//.test(lower)) return 'profile';
+  if (/(^|\/)posts?\//.test(lower)) return 'posts';
+  if (/(^|\/)other\//.test(lower)) return 'media';
+  return 'media';
+}
+
+function inferFeedTimestamp(path) {
+  // Match Meta's typical YYYYMM folder (e.g. media/posts/202604/...)
+  const ymMatch = path.match(/(?:^|\/)(20\d{2})(0[1-9]|1[0-2])(?:\/|$|_)/);
+  if (ymMatch) {
+    const year = Number.parseInt(ymMatch[1], 10);
+    const month = Number.parseInt(ymMatch[2], 10) - 1;
+    return new Date(year, month, 1).getTime();
+  }
+  return 0;
+}
+
+function shuffleInPlace(list) {
+  for (let i = list.length - 1; i > 0; i--) {
+    const j = Math.floor(Math.random() * (i + 1));
+    [list[i], list[j]] = [list[j], list[i]];
+  }
+  return list;
+}
+
+async function collectNonChatFeedMedia(entries, usedChatMediaNames, readBlob, onProgress) {
+  const candidates = entries.filter((entry) => {
+    const norm = normalizeMediaPath(entry.name);
+    if (!isFeedMediaPath(norm)) return false;
+    if (usedChatMediaNames.has(norm.toLowerCase())) return false;
+    const size = typeof entry.size === 'number' ? entry.size : (entry.blob?.size ?? MIN_FEED_BYTES);
+    return size >= MIN_FEED_BYTES;
+  });
+
+  if (candidates.length === 0) return { items: [], totalCount: 0 };
+
+  shuffleInPlace(candidates);
+  const selected = candidates.slice(0, MAX_FEED_ITEMS);
+  const items = [];
+
+  for (const [i, entry] of selected.entries()) {
+    if (selected.length > 5 && (i === 0 || (i + 1) % 10 === 0 || i + 1 === selected.length)) {
+      onProgress?.(`Loading feed media (${i + 1} / ${selected.length})…`);
+    }
+    const norm = normalizeMediaPath(entry.name);
+    const kind = VIDEO_EXT_RE.test(norm) ? 'video' : 'image';
+    try {
+      const blob = await readBlob(entry, mimeFor(norm));
+      if (!blob) continue;
+      items.push({
+        id: `feed-${i}-${norm}`,
+        name: norm,
+        kind,
+        category: inferFeedCategory(norm),
+        timestamp: inferFeedTimestamp(norm),
+        blob,
+      });
+    } catch {
+      // Skip unreadable media entries
+    }
+  }
+
+  return { items, totalCount: candidates.length };
+}
+
+function registerChatMediaPaths(chats, set) {
+  for (const chat of chats) {
+    for (const m of chat.media || []) {
+      set.add(normalizeMediaPath(m.name).toLowerCase());
+    }
+    for (const uri of collectMediaUris(chat.messages)) {
+      set.add(normalizeMediaPath(uri).toLowerCase());
+    }
+  }
 }
 
 /**
+ * Full import returning both normalized chats and non-chat feed media.
+ *
  * @param {Array<{ name: string, relativePath?: string, text?: string, blob?: Blob }>} files
  * @param {object} [opts]
  * @param {(status: string) => void} [opts.onProgress]
- * @returns {Promise<object[]>} chats
+ * @returns {Promise<{ chats: object[], feedMedia: object[], feedTotalCount: number }>}
  */
-export async function parseImport(files, { onProgress } = {}) {
+export async function parseImportBundle(files, { onProgress } = {}) {
   const instagram = [];
   const chats = [];
+  const feedMedia = [];
+  let feedTotalCount = 0;
   const looseMediaEntries = [];
+  const usedChatMediaNames = new Set();
   const titleMap = new Map();
   let lastIndex = null;
   let sawZip = false;
   let sawChatFile = false;
+  let sawCompiled = false;
 
   for (const file of files) {
     const path = normalizeMediaPath(file.relativePath || file.name);
@@ -285,7 +385,7 @@ export async function parseImport(files, { onProgress } = {}) {
 
     if (lower.endsWith('.zip')) {
       sawZip = true;
-      const { exports, index } = await readInstagramZip(file.name, file.blob, onProgress);
+      const { exports, index, files: zipFiles } = await readInstagramZip(file.name, file.blob, onProgress);
       const parsed = parseInstagram(exports);
       await attachReferencedMedia(
         parsed,
@@ -293,6 +393,15 @@ export async function parseImport(files, { onProgress } = {}) {
         (entry, type) => entry.blob(type),
         onProgress,
       );
+      registerChatMediaPaths(parsed, usedChatMediaNames);
+      const zipFeed = await collectNonChatFeedMedia(
+        zipFiles,
+        usedChatMediaNames,
+        (entry, type) => entry.blob(type),
+        onProgress,
+      );
+      feedMedia.push(...zipFeed.items);
+      feedTotalCount += zipFeed.totalCount;
       chats.push(...parsed);
       continue;
     }
@@ -308,7 +417,14 @@ export async function parseImport(files, { onProgress } = {}) {
         continue;
       }
 
-      if (isInstagramExport(data)) {
+      if (isCompiledBundle(data)) {
+        sawCompiled = true;
+        const bundle = parseCompiledBundle(data);
+        chats.push(...bundle.chats);
+        feedMedia.push(...bundle.feedMedia);
+        feedTotalCount += bundle.feedMedia.length;
+        registerChatMediaPaths(bundle.chats, usedChatMediaNames);
+      } else if (isInstagramExport(data)) {
         instagram.push(data);
       } else if (files.length === 1) {
         throw new Error(`${file.name}: ${NOT_INSTAGRAM}`);
@@ -362,21 +478,51 @@ export async function parseImport(files, { onProgress } = {}) {
         onProgress,
       );
     }
+    registerChatMediaPaths(parsed, usedChatMediaNames);
     chats.push(...parsed);
-  } else if (lastIndex && !sawZip) {
+  } else if (lastIndex && !sawZip && !sawCompiled) {
     throw new Error(indexOnlyMessage(lastIndex));
-  } else if (!sawZip && !sawChatFile) {
+  } else if (!sawZip && !sawChatFile && !sawCompiled) {
     throw new Error(NOT_INSTAGRAM);
   }
 
+  if (looseMediaEntries.length > 0) {
+    const looseFeed = await collectNonChatFeedMedia(
+      looseMediaEntries,
+      usedChatMediaNames,
+      (entry, type) => Promise.resolve(entry.blob.slice(0, entry.blob.size, type)),
+      onProgress,
+    );
+    feedMedia.push(...looseFeed.items);
+    feedTotalCount += looseFeed.totalCount;
+  }
+
   const nonEmpty = chats.filter((c) => c.messages.length > 0);
-  if (nonEmpty.length === 0) {
+  if (nonEmpty.length === 0 && feedMedia.length === 0) {
     throw new Error('No messages found in the selected Instagram export.');
   }
 
   for (const chat of nonEmpty) {
-    chat.id = chatId(chat);
+    chat.id = chat.id || chatId(chat);
     chat.media ||= [];
   }
-  return nonEmpty;
+
+  return {
+    chats: nonEmpty,
+    feedMedia,
+    feedTotalCount,
+  };
+}
+
+/**
+ * Backward-compatible entry point returning just the parsed chats array.
+ *
+ * @param {Array<{ name: string, relativePath?: string, text?: string, blob?: Blob }>} files
+ * @param {object} [opts]
+ * @param {(status: string) => void} [opts.onProgress]
+ * @returns {Promise<object[]>} chats
+ */
+export async function parseImport(files, opts = {}) {
+  const { chats } = await parseImportBundle(files, opts);
+  return chats;
 }

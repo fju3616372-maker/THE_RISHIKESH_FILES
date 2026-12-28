@@ -1,0 +1,374 @@
+/**
+ * Single-file compiled JSON bundle format for THE_RISHIKESH_FILES.
+ *
+ * Schema (version 1):
+ * {
+ *   "format": "the_rishikesh_files",
+ *   "version": 1,
+ *   "exportedAt": "2026-12-28T00:00:00.000Z",
+ *   "label": "optional display label",
+ *   "chats": [
+ *     {
+ *       "id": "...",
+ *       "title": "...",
+ *       "platform": "instagram",
+ *       "participants": ["..."],
+ *       "you": "...",
+ *       "youConfident": true,
+ *       "messages": [...],
+ *       "media": [{ "name": "...", "type": "image/jpeg", "dataUrl": "data:..." }]
+ *     }
+ *   ],
+ *   "feedMedia": [
+ *     {
+ *       "id": "...",
+ *       "name": "media/posts/...",
+ *       "kind": "image" | "video",
+ *       "category": "posts" | "reels" | "stories" | "archived" | "profile" | "media",
+ *       "timestamp": 0,
+ *       "type": "image/jpeg",
+ *       "dataUrl": "data:..."
+ *     }
+ *   ]
+ * }
+ *
+ * Also accepts legacy flat arrays of normalized chat objects (or a single
+ * normalized chat object) so earlier exports still load cleanly.
+ */
+
+import { chatId, mimeFor } from '../parsers/common.js';
+import { normalizeMediaPath } from '../parsers/instagram.js';
+
+export const BUNDLE_FORMAT = 'the_rishikesh_files';
+export const BUNDLE_VERSION = 1;
+
+function isNormalizedChat(obj) {
+  if (!obj || typeof obj !== 'object' || Array.isArray(obj)) return false;
+  if (!Array.isArray(obj.messages)) return false;
+  if (obj.platform === 'instagram' || typeof obj.you === 'string' || typeof obj.youConfident === 'boolean') {
+    return true;
+  }
+  if (obj.messages.length === 0) return false;
+  const sample = obj.messages[0];
+  return sample
+    && typeof sample === 'object'
+    && 'sender' in sample
+    && 'timestamp' in sample
+    && !('sender_name' in sample)
+    && !('timestamp_ms' in sample);
+}
+
+/**
+ * Detects whether parsed JSON is a compiled THE_RISHIKESH_FILES bundle or a
+ * normalized chat array/object exported by this app.
+ */
+export function isCompiledBundle(data) {
+  if (!data) return false;
+  if (Array.isArray(data)) {
+    return data.length > 0 && data.every((item) => isNormalizedChat(item));
+  }
+  if (typeof data !== 'object') return false;
+  if (data.format === BUNDLE_FORMAT && Array.isArray(data.chats)) return true;
+  return isNormalizedChat(data);
+}
+
+/**
+ * Converts a data: URL to a Blob without calling fetch() (respects
+ * strict CSP `connect-src 'none'`).
+ */
+export function dataUrlToBlob(dataUrl, fallbackMime = 'application/octet-stream') {
+  if (typeof dataUrl !== 'string' || !dataUrl.startsWith('data:')) return null;
+  const comma = dataUrl.indexOf(',');
+  if (comma === -1) return null;
+
+  const header = dataUrl.slice(5, comma);
+  const payload = dataUrl.slice(comma + 1);
+  const isBase64 = /;base64$/i.test(header);
+  const mimeMatch = header.match(/^([^;,]+)/);
+  const mime = mimeMatch ? mimeMatch[1] : fallbackMime;
+
+  try {
+    if (isBase64) {
+      const binary = atob(payload);
+      const bytes = new Uint8Array(binary.length);
+      for (let i = 0; i < binary.length; i++) {
+        bytes[i] = binary.charCodeAt(i);
+      }
+      return new Blob([bytes], { type: mime });
+    }
+    return new Blob([decodeURIComponent(payload)], { type: mime });
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * Converts a Blob to a base64 data: URL for self-contained JSON export.
+ */
+export async function blobToDataUrl(blob) {
+  const mime = blob.type || 'application/octet-stream';
+  const bytes = new Uint8Array(await blob.arrayBuffer());
+  const chunkSize = 0x8000;
+  let binary = '';
+  for (let i = 0; i < bytes.length; i += chunkSize) {
+    binary += String.fromCharCode(...bytes.subarray(i, i + chunkSize));
+  }
+  return `data:${mime};base64,${btoa(binary)}`;
+}
+
+function normalizeCompiledMessage(msg) {
+  return {
+    sender: typeof msg.sender === 'string' ? msg.sender : '',
+    timestamp: Number.isFinite(msg.timestamp) ? msg.timestamp : 0,
+    content: typeof msg.content === 'string' ? msg.content : '',
+    type: typeof msg.type === 'string' ? msg.type : 'Generic',
+    ...(msg.reaction ? { reaction: msg.reaction } : {}),
+    reactions: Array.isArray(msg.reactions) ? msg.reactions : [],
+    photos: Array.isArray(msg.photos) ? msg.photos : [],
+    videos: Array.isArray(msg.videos) ? msg.videos : [],
+    audioFiles: Array.isArray(msg.audioFiles) ? msg.audioFiles : [],
+    share: msg.share && typeof msg.share === 'object' ? msg.share : null,
+    sticker: msg.sticker && typeof msg.sticker === 'object' ? msg.sticker : null,
+    ...(msg.repliedTo && typeof msg.repliedTo === 'object' ? { repliedTo: msg.repliedTo } : {}),
+    ...(msg.isUnsent ? { isUnsent: true } : {}),
+    ...(msg.isCall ? { isCall: true } : {}),
+    ...(Number.isFinite(msg.callDuration) ? { callDuration: msg.callDuration } : {}),
+  };
+}
+
+function normalizeCompiledMedia(list) {
+  if (!Array.isArray(list)) return [];
+  const items = [];
+  for (const entry of list) {
+    if (!entry || typeof entry.name !== 'string' || !entry.name) continue;
+    const name = normalizeMediaPath(entry.name);
+    const mime = entry.type || mimeFor(name);
+    let blob = null;
+    if (entry.blob instanceof Blob) {
+      blob = entry.blob;
+    } else if (typeof entry.dataUrl === 'string') {
+      blob = dataUrlToBlob(entry.dataUrl, mime);
+    }
+    if (blob) items.push({ name, blob });
+  }
+  return items;
+}
+
+function normalizeCompiledFeed(list) {
+  if (!Array.isArray(list)) return [];
+  const items = [];
+  for (const [i, entry] of list.entries()) {
+    if (!entry || typeof entry !== 'object') continue;
+    const name = normalizeMediaPath(entry.name || `media_${i}`);
+    const kind = entry.kind === 'video' ? 'video' : 'image';
+    const mime = entry.type || mimeFor(name);
+    let blob = null;
+    if (entry.blob instanceof Blob) {
+      blob = entry.blob;
+    } else if (typeof entry.dataUrl === 'string') {
+      blob = dataUrlToBlob(entry.dataUrl, mime);
+    }
+    if (!blob) continue;
+    items.push({
+      id: entry.id || `feed-${i}-${name}`,
+      name,
+      kind,
+      category: typeof entry.category === 'string' ? entry.category : 'media',
+      timestamp: Number.isFinite(entry.timestamp) ? entry.timestamp : 0,
+      blob,
+    });
+  }
+  return items;
+}
+
+/**
+ * Parses a compiled THE_RISHIKESH_FILES bundle (or legacy chat array/object)
+ * into `{ chats, feedMedia, label }`.
+ */
+export function parseCompiledBundle(data) {
+  let rawChats = [];
+  let rawFeed = [];
+  let label = '';
+
+  if (Array.isArray(data)) {
+    rawChats = data;
+  } else if (data && data.format === BUNDLE_FORMAT && Array.isArray(data.chats)) {
+    rawChats = data.chats;
+    rawFeed = Array.isArray(data.feedMedia) ? data.feedMedia : [];
+    label = typeof data.label === 'string' ? data.label : '';
+  } else if (data && isNormalizedChat(data)) {
+    rawChats = [data];
+  }
+
+  const chats = rawChats
+    .filter((c) => c && Array.isArray(c.messages) && c.messages.length > 0)
+    .map((c) => {
+      const messages = c.messages.map((m) => normalizeCompiledMessage(m));
+      const participants = Array.isArray(c.participants) && c.participants.length > 0
+        ? c.participants
+        : [...new Set(messages.map((m) => m.sender).filter(Boolean))];
+      const title = typeof c.title === 'string' && c.title ? c.title : participants.join(', ');
+      const you = typeof c.you === 'string' && c.you ? c.you : (participants[0] || '');
+      const normalized = {
+        platform: typeof c.platform === 'string' ? c.platform : 'instagram',
+        title,
+        participants,
+        you,
+        youConfident: Boolean(c.youConfident),
+        messages,
+        media: normalizeCompiledMedia(c.media),
+      };
+      normalized.id = typeof c.id === 'string' && c.id ? c.id : chatId(normalized);
+      return normalized;
+    });
+
+  return {
+    label,
+    chats,
+    feedMedia: normalizeCompiledFeed(rawFeed),
+  };
+}
+
+function collectAllowedMediaNames(messages) {
+  const allowed = new Set();
+  for (const m of messages) {
+    for (const p of m.photos || []) {
+      if (p.uri) allowed.add(normalizeMediaPath(p.uri));
+    }
+    for (const v of m.videos || []) {
+      if (v.uri) allowed.add(normalizeMediaPath(v.uri));
+    }
+    for (const a of m.audioFiles || []) {
+      if (a.uri) allowed.add(normalizeMediaPath(a.uri));
+    }
+    if (m.sticker?.uri) allowed.add(normalizeMediaPath(m.sticker.uri));
+  }
+  return allowed;
+}
+
+/**
+ * Serializes selected chats (and optional non-chat feedMedia) into the single
+ * compiled JSON bundle format.
+ */
+export async function buildCompiledBundle(chats, feedMedia, options, onProgress) {
+  const {
+    includePhotos = true,
+    includeVideos = true,
+    includeAudio = true,
+    includeStickers = true,
+    includeReactions = true,
+    includeShares = true,
+    includeFeed = true,
+    embedMedia = true,
+    label = '',
+  } = options;
+
+  const outChats = [];
+  const totalBlobs =
+    chats.reduce((sum, c) => sum + (embedMedia ? (c.media?.length || 0) : 0), 0)
+    + (includeFeed && embedMedia ? feedMedia.length : 0);
+  let done = 0;
+
+  for (const chat of chats) {
+    const messages = chat.messages.map((m) => {
+      const next = {
+        sender: m.sender,
+        timestamp: m.timestamp,
+        content: m.content,
+        type: m.type,
+        ...(m.reaction ? { reaction: m.reaction } : {}),
+        reactions: includeReactions ? (m.reactions || []) : [],
+        photos: includePhotos ? (m.photos || []) : [],
+        videos: includeVideos ? (m.videos || []) : [],
+        audioFiles: includeAudio ? (m.audioFiles || []) : [],
+        share: includeShares ? (m.share || null) : null,
+        sticker: includeStickers ? (m.sticker || null) : null,
+        ...(m.repliedTo ? { repliedTo: m.repliedTo } : {}),
+        ...(m.isUnsent ? { isUnsent: true } : {}),
+        ...(m.isCall ? { isCall: true } : {}),
+        ...(Number.isFinite(m.callDuration) ? { callDuration: m.callDuration } : {}),
+      };
+      return next;
+    });
+
+    const allowedUris = collectAllowedMediaNames(messages);
+    const outMedia = [];
+    for (const item of chat.media || []) {
+      const normName = normalizeMediaPath(item.name);
+      if (!allowedUris.has(normName)) {
+        done++;
+        continue;
+      }
+      if (embedMedia && item.blob instanceof Blob) {
+        done++;
+        if (done === 1 || done % 5 === 0 || done === totalBlobs) {
+          onProgress?.(`Embedding media (${done} / ${totalBlobs})…`);
+        }
+        const dataUrl = await blobToDataUrl(item.blob);
+        outMedia.push({
+          name: normName,
+          type: item.blob.type || mimeFor(normName),
+          dataUrl,
+        });
+      } else {
+        outMedia.push({
+          name: normName,
+          type: item.blob?.type || mimeFor(normName),
+        });
+      }
+    }
+
+    outChats.push({
+      id: chat.id,
+      title: chat.title,
+      platform: chat.platform,
+      participants: chat.participants,
+      you: chat.you,
+      youConfident: chat.youConfident,
+      messages,
+      media: outMedia,
+    });
+  }
+
+  const outFeed = [];
+  if (includeFeed && feedMedia.length > 0) {
+    for (const item of feedMedia) {
+      if (item.kind === 'image' && !includePhotos) continue;
+      if (item.kind === 'video' && !includeVideos) continue;
+      if (embedMedia && item.blob instanceof Blob) {
+        done++;
+        if (done === 1 || done % 5 === 0 || done === totalBlobs) {
+          onProgress?.(`Embedding feed media (${done} / ${totalBlobs})…`);
+        }
+        const dataUrl = await blobToDataUrl(item.blob);
+        outFeed.push({
+          id: item.id,
+          name: item.name,
+          kind: item.kind,
+          category: item.category,
+          timestamp: item.timestamp || 0,
+          type: item.blob.type || mimeFor(item.name),
+          dataUrl,
+        });
+      } else {
+        outFeed.push({
+          id: item.id,
+          name: item.name,
+          kind: item.kind,
+          category: item.category,
+          timestamp: item.timestamp || 0,
+          type: item.blob?.type || mimeFor(item.name),
+        });
+      }
+    }
+  }
+
+  return {
+    format: BUNDLE_FORMAT,
+    version: BUNDLE_VERSION,
+    exportedAt: new Date().toISOString(),
+    ...(label ? { label } : {}),
+    chats: outChats,
+    feedMedia: outFeed,
+  };
+}

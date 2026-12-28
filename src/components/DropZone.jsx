@@ -174,7 +174,7 @@ export default function DropZone({ onFiles, error, busy, notice, compact, header
       <header className="relative z-20 mx-auto flex w-full max-w-md items-center justify-between px-4 pt-3 sm:px-6 sm:pt-5 lg:max-w-5xl">
         <div className="flex items-center gap-2.5">
           <img src={`${import.meta.env.BASE_URL}favicon.svg`} alt="" width="36" height="36" className="h-9 w-9 rounded-[10px]" />
-          <span className="font-display text-xl font-bold tracking-tight text-ig-text-primary">ChatViz</span>
+          <span className="truncate font-display text-base font-bold tracking-tight text-ig-text-primary sm:text-xl">THE_RISHIKESH_FILES</span>
         </div>
         {headerActions}
       </header>
@@ -184,7 +184,7 @@ export default function DropZone({ onFiles, error, busy, notice, compact, header
         <div className="home-grid mx-auto w-full max-w-md px-4 pb-14 pt-8 sm:px-6 lg:max-w-5xl lg:py-12">
           <div className="home-head">
             <h1 className="home-title font-display">Your chats,<br /> back in<br /> bubbles.</h1>
-            <p className="mt-4 text-ig-text-secondary">Drop in your full Instagram export .zip (JSON or HTML) or message files.</p>
+            <p className="mt-4 text-ig-text-secondary">Drop in your full Instagram export .zip (JSON or HTML), message files, or a compiled THE_RISHIKESH_FILES .json file.</p>
           </div>
 
           <div className="home-drop flex flex-col gap-4">

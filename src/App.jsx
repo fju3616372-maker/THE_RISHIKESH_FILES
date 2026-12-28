@@ -1,4 +1,5 @@
-import { useState, useCallback, useRef, useEffect } from 'react';
+import { useState, useCallback, useRef, useEffect, useMemo } from 'react';
+import { LayoutGrid, Sparkles, ChevronDown, ChevronUp, FileJson } from 'lucide-react';
 import DropZone from './components/DropZone.jsx';
 import ChatScreen from './components/ChatScreen.jsx';
 import Library from './components/Library.jsx';
@@ -9,7 +10,7 @@ import InstaWebLayout from './components/InstaWebLayout.jsx';
 import ExportJsonModal from './components/ExportJsonModal.jsx';
 import ParseWorker from './workers/parseWorker.js?worker&inline';
 import { findSavedMatch, copyId, copyTitle } from './utils/library.js';
-import { EXAMPLE_CHATS } from './data/exampleChats.js';
+import { loadCompiledExamples } from './data/loadExamples.js';
 import {
   getVaultStatus,
   createVault,
@@ -27,6 +28,24 @@ import {
   getStorageEstimate,
 } from './storage/db.js';
 
+const INSTA_UI_KEY = 'rishikesh_files_insta_ui';
+
+function readInstaUiPref() {
+  try {
+    return window.localStorage.getItem(INSTA_UI_KEY) === '1';
+  } catch {
+    return false;
+  }
+}
+
+function writeInstaUiPref(on) {
+  try {
+    window.localStorage.setItem(INSTA_UI_KEY, on ? '1' : '0');
+  } catch {
+    // Ignore storage errors (private mode)
+  }
+}
+
 function memoryMediaSource(media = []) {
   const map = new Map((media || []).map((m) => [m.name, m.blob]));
   return {
@@ -42,6 +61,23 @@ function dbMediaSource(chatId, names) {
   };
 }
 
+function lastMessagePreview(messages) {
+  for (let i = messages.length - 1; i >= 0; i--) {
+    const m = messages[i];
+    if (m.content) return m.content;
+    if (m.isUnsent) return 'Message unsent';
+    if (m.type === 'Unavailable') return 'Attachment unavailable';
+    if (m.type === 'Reaction') return `Reacted ${m.reaction || ''}`.trim();
+    if (m.photos?.length) return m.photos.length > 1 ? `Sent ${m.photos.length} photos` : 'Sent a photo';
+    if (m.videos?.length) return m.videos.length > 1 ? `Sent ${m.videos.length} videos` : 'Sent a video';
+    if (m.audioFiles?.length) return 'Sent a voice message';
+    if (m.sticker) return 'Sent a sticker';
+    if (m.share) return 'Shared a link';
+    if (m.isCall) return 'Call';
+  }
+  return '';
+}
+
 function chatMeta(chat) {
   const { messages } = chat;
   return {
@@ -55,14 +91,67 @@ function chatMeta(chat) {
     lastTs: messages[messages.length - 1]?.timestamp ?? null,
     messageCount: messages.length,
     mediaCount: chat.media?.length || 0,
+    lastPreview: lastMessagePreview(messages),
   };
 }
 
+function ExamplesPicker({ examples, onImportExample }) {
+  const [open, setOpen] = useState(false);
+  if (examples.length === 0) return null;
+
+  return (
+    <section className="flex w-full max-w-md flex-col gap-2" aria-label="Example bundles">
+      <button
+        type="button"
+        onClick={() => setOpen((v) => !v)}
+        className="flex min-h-11 w-full items-center justify-between gap-2 rounded-2xl border border-ig-border bg-ig-surface px-4 py-2.5 text-sm font-medium text-ig-text-primary transition-colors hover:border-accent hover:bg-ig-surface-hover"
+        aria-expanded={open}
+        id="btn-examples"
+      >
+        <span className="flex items-center gap-2">
+          <Sparkles size={16} className="text-accent" aria-hidden="true" />
+          Examples ({examples.length})
+        </span>
+        {open ? <ChevronUp size={16} /> : <ChevronDown size={16} />}
+      </button>
+
+      {open && (
+        <ul className="flex flex-col gap-1.5 rounded-2xl border border-ig-border bg-ig-surface p-2 animate-fade-in">
+          {examples.map((ex) => (
+            <li key={ex.id}>
+              <button
+                type="button"
+                onClick={() => onImportExample(ex)}
+                className="flex min-h-12 w-full items-center gap-3 rounded-xl px-3 py-2 text-left transition-colors hover:bg-ig-surface-hover"
+                id={`btn-example-${ex.fileName.replace(/\W+/g, '-')}`}
+              >
+                <div className="flex h-9 w-9 shrink-0 items-center justify-center rounded-full ig-gradient text-white">
+                  <FileJson size={16} aria-hidden="true" />
+                </div>
+                <div className="min-w-0 flex-1">
+                  <p className="truncate text-sm font-medium text-ig-text-primary">{ex.label}</p>
+                  <p className="truncate text-[11px] text-ig-text-tertiary">
+                    FILES/{ex.fileName} · {ex.chatCount} {ex.chatCount === 1 ? 'chat' : 'chats'} · {ex.messageCount.toLocaleString()} messages
+                    {ex.feedCount > 0 ? ` · ${ex.feedCount} feed items` : ''}
+                  </p>
+                </div>
+              </button>
+            </li>
+          ))}
+        </ul>
+      )}
+    </section>
+  );
+}
+
 export default function App() {
+  const examples = useMemo(() => loadCompiledExamples(), []);
   const [active, setActive] = useState(null); // { meta, messages, media, saved }
   const [vault, setVault] = useState(null); // { exists, unlocked, legacyChats } | { unavailable: true }
   const [library, setLibrary] = useState([]); // saved chat metadata (when unlocked)
-  const [sessionChats, setSessionChats] = useState(EXAMPLE_CHATS); // preloaded with 0.json example chat
+  const [sessionChats, setSessionChats] = useState([]); // unsaved, this tab only
+  const [feedMedia, setFeedMedia] = useState([]); // non-chat images/videos from zip or bundle
+  const [feedTotalCount, setFeedTotalCount] = useState(0);
   const [pendingChats, setPendingChats] = useState(null); // parsed, waiting for passphrase
   const [reimport, setReimport] = useState(null); // { key, items: [{ chat, match }], saved }
   const [storage, setStorage] = useState(null);
@@ -72,9 +161,14 @@ export default function App() {
   const [showTimestamps, setShowTimestamps] = useState(false);
   const [invertedView, setInvertedView] = useState(false);
   const [searchOpen, setSearchOpen] = useState(false);
-  const [instaUiMode, setInstaUiMode] = useState(true); // Default to authentic Instagram Web UI mode!
+  const [instaUiMode, setInstaUiMode] = useState(readInstaUiPref);
   const [exportModalOpen, setExportModalOpen] = useState(false);
   const workerRef = useRef(null);
+
+  const setInstaUi = useCallback((on) => {
+    setInstaUiMode(on);
+    writeInstaUiPref(on);
+  }, []);
 
   const refreshLibrary = useCallback(async () => {
     try {
@@ -109,7 +203,7 @@ export default function App() {
   const keepInSession = useCallback((chats) => {
     setSessionChats((prev) => [...chats, ...prev.filter((c) => !chats.some((n) => n.id === c.id))]);
     if (chats.length === 1) openInMemory(chats[0], false);
-    else setNotice(`Imported ${chats.length} chats for this session. Pick one below.`);
+    else if (chats.length > 1) setNotice(`Imported ${chats.length} chats for this session. Pick one below.`);
   }, [openInMemory]);
 
   const saveChats = useCallback(async (chats) => {
@@ -132,11 +226,11 @@ export default function App() {
 
     if (unsaved.length > 0) {
       keepInSession(unsaved);
-      setNotice("Couldn't save to this browser's storage. The chat is shown for this session.");
+      setNotice("Couldn't save to this browser's storage (private mode or storage full). The chat is shown for this session.");
       return;
     }
     if (chats.length === 1) openInMemory(chats[0], true);
-    else setNotice(`Imported ${chats.length} chats.`);
+    else if (chats.length > 1) setNotice(`Imported ${chats.length} chats.`);
   }, [refreshLibrary, keepInSession, openInMemory]);
 
   const commitChats = useCallback(async (chats) => {
@@ -173,17 +267,41 @@ export default function App() {
     setNotice('Import cancelled. Nothing was changed.');
   }, []);
 
-  const handleParsed = useCallback(async (chats) => {
+  const handleParsed = useCallback(async (chats, nextFeed = [], nextFeedTotal = 0) => {
     setBusy(null);
+    if (nextFeed.length > 0) {
+      setFeedMedia(nextFeed);
+      setFeedTotalCount(nextFeedTotal || nextFeed.length);
+    }
+    if (chats.length === 0) {
+      if (nextFeed.length > 0) {
+        setNotice(`Loaded ${nextFeed.length} non-chat media items into the Insta UI Home feed.`);
+        setInstaUi(true);
+      }
+      return;
+    }
     if (vault?.unavailable) {
       keepInSession(chats);
-      setNotice("Session only storage.");
+      setNotice("This browser doesn't allow saving here. Chats are kept for this session only.");
     } else if (isUnlocked()) {
       await commitChats(chats);
     } else {
       setPendingChats(chats);
     }
-  }, [vault, keepInSession, commitChats]);
+  }, [vault, keepInSession, commitChats, setInstaUi]);
+
+  const handleImportExample = useCallback((example) => {
+    setError(null);
+    setNotice(null);
+    setReimport(null);
+    const chatsCopy = example.chats.map((c) => ({ ...c }));
+    if (example.feedMedia.length > 0) {
+      setFeedMedia(example.feedMedia);
+      setFeedTotalCount(example.feedMedia.length);
+    }
+    keepInSession(chatsCopy);
+    if (chatsCopy.length > 0) openInMemory(chatsCopy[0], false);
+  }, [keepInSession, openInMemory]);
 
   const handleFiles = useCallback((files) => {
     setError(null);
@@ -196,7 +314,7 @@ export default function App() {
     workerRef.current = worker;
 
     worker.onmessage = (evt) => {
-      const { progress, chats, error: parseError } = evt.data;
+      const { progress, chats, feedMedia: nextFeed, feedTotalCount: nextFeedTotal, error: parseError } = evt.data;
       if (progress) {
         setBusy(progress);
         return;
@@ -208,7 +326,7 @@ export default function App() {
         setError(parseError);
         setBusy(null);
       } else {
-        handleParsed(chats);
+        handleParsed(chats, nextFeed || [], nextFeedTotal || 0);
       }
     };
 
@@ -236,7 +354,7 @@ export default function App() {
         await createVault(passphrase);
       }
     } catch (err) {
-      if (!isUnlocked()) return err.message || 'Could not open storage.';
+      if (!isUnlocked()) return err.message || 'Could not open encrypted storage.';
       setError(`Storage error: ${err.message}`);
     }
 
@@ -258,13 +376,31 @@ export default function App() {
     setLibrary([]);
     setNotice(null);
     setReimport(null);
+    setActive(null);
     refreshLibrary();
   }, [refreshLibrary]);
+
+  const handleLogout = useCallback(() => {
+    if (vault?.unlocked) {
+      lock();
+    }
+    setLibrary([]);
+    setSessionChats([]);
+    setFeedMedia([]);
+    setFeedTotalCount(0);
+    setPendingChats(null);
+    setReimport(null);
+    setActive(null);
+    setError(null);
+    setNotice(null);
+    setInstaUi(false);
+    refreshLibrary();
+  }, [vault, setInstaUi, refreshLibrary]);
 
   const handleEraseVault = useCallback(async () => {
     try {
       await resetVault();
-      setNotice('Storage erased.');
+      setNotice('Saved chats and passphrase erased.');
     } catch {
       setError('Failed to erase storage.');
     }
@@ -284,7 +420,7 @@ export default function App() {
     try {
       const loaded = await loadChat(id);
       if (!loaded) {
-        setError('Chat not found.');
+        setError('That chat could not be found in storage.');
         refreshLibrary();
         return;
       }
@@ -295,7 +431,7 @@ export default function App() {
         saved: true,
       });
     } catch {
-      setError('Failed to open chat.');
+      setError('Failed to open the saved chat.');
     }
   }, [sessionChats, openInMemory, refreshLibrary]);
 
@@ -304,12 +440,14 @@ export default function App() {
       setSessionChats((prev) => prev.filter((c) => c.id !== id));
       return;
     }
-    await deleteChat(id).catch(() => setError('Failed to delete chat.'));
+    await deleteChat(id).catch(() => setError('Failed to delete the chat.'));
     refreshLibrary();
   }, [sessionChats, refreshLibrary]);
 
   const handleClearAll = useCallback(async () => {
     setSessionChats([]);
+    setFeedMedia([]);
+    setFeedTotalCount(0);
     if (isUnlocked()) await clearAll().catch(() => setError('Failed to clear storage.'));
     setNotice(null);
     refreshLibrary();
@@ -322,6 +460,12 @@ export default function App() {
     setSearchOpen(false);
     refreshLibrary();
   }, [refreshLibrary]);
+
+  const handleUploadFromInsta = useCallback(() => {
+    setActive(null);
+    setSearchOpen(false);
+    setInstaUi(false);
+  }, [setInstaUi]);
 
   const handleSetYou = useCallback((you) => {
     if (!active) return;
@@ -342,63 +486,72 @@ export default function App() {
     setInvertedView((v) => !v);
   }, []);
 
-  const allChatsList = [
-    ...sessionChats.map((c) => ({ ...chatMeta(c), unsessed: true })),
-    ...library,
-  ];
+  const libraryChats = useMemo(() => [
+    ...sessionChats.map((c) => ({ ...chatMeta(c), unsaved: true })),
+    ...library.filter((m) => !sessionChats.some((c) => c.id === m.id)),
+  ], [sessionChats, library]);
 
-  // If Insta UI mode is enabled and we are on desktop/mobile inbox
-  if (instaUiMode) {
-    if (active) {
-      return (
-        <>
-          <InstaWebLayout
-            activeChat={active}
-            chatsList={allChatsList}
-            onSelectChat={(id) => handleOpen(id)}
-            onBackToLibrary={handleBack}
-            onExportJson={() => setExportModalOpen(true)}
-            showTimestamps={showTimestamps}
-            onToggleTimestamps={toggleTimestamps}
-          />
-          {exportModalOpen && (
-            <ExportJsonModal
-              chats={[active, ...sessionChats]}
-              onClose={() => setExportModalOpen(false)}
-            />
-          )}
-        </>
-      );
+  // Loads full chat objects + embedded media blobs for compiled JSON export
+  const loadChatsForExport = useCallback(async (ids) => {
+    const wanted = new Set(ids);
+    const out = [];
+    for (const chat of sessionChats) {
+      if (wanted.has(chat.id)) out.push(chat);
     }
+    for (const meta of library) {
+      if (!wanted.has(meta.id) || out.some((c) => c.id === meta.id)) continue;
+      const loaded = await loadChat(meta.id);
+      if (!loaded) continue;
+      const media = [];
+      for (const name of loaded.mediaNames) {
+        const blob = await getMediaBlob(meta.id, name);
+        if (blob) media.push({ name, blob });
+      }
+      out.push({ ...loaded.meta, messages: loaded.messages, media });
+    }
+    return out;
+  }, [sessionChats, library]);
 
-    // When no chat is active in Insta UI mode, show inbox with first example chat or dropzone
+  const exportModal = exportModalOpen && (
+    <ExportJsonModal
+      chats={libraryChats}
+      feedMedia={feedMedia}
+      onLoadAllChats={loadChatsForExport}
+      onClose={() => setExportModalOpen(false)}
+    />
+  );
+
+  // Instagram Web UI mode
+  if (instaUiMode) {
     return (
-      <div className="h-full w-full bg-ig-bg">
+      <>
         <InstaWebLayout
-          activeChat={sessionChats[0] ? { meta: chatMeta(sessionChats[0]), messages: sessionChats[0].messages, media: memoryMediaSource(sessionChats[0].media), saved: false } : null}
-          chatsList={allChatsList}
-          onSelectChat={(id) => handleOpen(id)}
-          onBackToLibrary={() => setActive(null)}
+          activeChat={active}
+          chatsList={libraryChats}
+          feedMedia={feedMedia}
+          feedTotalCount={feedTotalCount}
+          onSelectChat={handleOpen}
+          onClearActiveChat={handleBack}
+          onSetYou={handleSetYou}
+          onSwitchToClassic={() => setInstaUi(false)}
+          onUpload={handleUploadFromInsta}
           onExportJson={() => setExportModalOpen(true)}
+          onLogout={handleLogout}
+          logoutLabel={vault?.unlocked ? 'Lock & log out' : 'Log out / clear session'}
           showTimestamps={showTimestamps}
           onToggleTimestamps={toggleTimestamps}
+          invertedView={invertedView}
+          onToggleInverted={toggleInverted}
+          searchOpen={searchOpen}
+          onSearchOpenChange={setSearchOpen}
         />
-        {exportModalOpen && (
-          <ExportJsonModal
-            chats={sessionChats}
-            onClose={() => setExportModalOpen(false)}
-          />
-        )}
-      </div>
+        {exportModal}
+      </>
     );
   }
 
-  // Standard Landing / Chat screen fallback when Insta UI toggle is OFF
+  // Classic UI: Landing / upload / library screen
   if (!active) {
-    const libraryChats = [
-      ...sessionChats.map((c) => ({ ...chatMeta(c), unsaved: true })),
-      ...library.filter((m) => !sessionChats.some((c) => c.id === m.id)),
-    ];
     const locked = vault?.exists && !vault.unlocked;
     const legacyOnly = vault && !vault.exists && vault.legacyChats > 0;
 
@@ -428,18 +581,22 @@ export default function App() {
           busy={busy}
           notice={notice}
           compact={Boolean(vaultPanel || reimport || libraryChats.length > 0)}
-          headerActions={
-            <div className="flex items-center gap-2">
+          headerActions={(
+            <div className="flex shrink-0 items-center gap-2">
               <button
-                onClick={() => setInstaUiMode(true)}
-                className="rounded-lg bg-accent/20 px-3 py-1.5 text-xs font-semibold text-accent hover:bg-accent/35 transition-colors"
+                type="button"
+                onClick={() => setInstaUi(true)}
+                className="flex min-h-10 items-center gap-1.5 rounded-full border border-ig-border-light bg-ig-surface px-3 py-1.5 text-xs font-semibold text-ig-text-primary transition-colors hover:border-accent hover:bg-ig-surface-hover"
+                id="btn-toggle-insta-ui"
               >
-                Insta UI: ON
+                <LayoutGrid size={14} className="text-accent" aria-hidden="true" />
+                <span>Insta UI</span>
               </button>
               <ThemePicker />
             </div>
-          }
+          )}
         >
+          <ExamplesPicker examples={examples} onImportExample={handleImportExample} />
           {vaultPanel}
           {reimport && (
             <ReimportPanel
@@ -456,25 +613,33 @@ export default function App() {
             onDelete={handleDelete}
             onClearAll={handleClearAll}
             onLock={vault?.unlocked ? handleLock : null}
+            onExportJson={libraryChats.length > 0 || feedMedia.length > 0 ? () => setExportModalOpen(true) : null}
           />
         </DropZone>
+        {exportModal}
       </div>
     );
   }
 
+  // Classic UI: Single chat view
   return (
-    <ChatScreen
-      key={active.meta.id}
-      active={active}
-      notice={notice}
-      onBack={handleBack}
-      onSetYou={handleSetYou}
-      showTimestamps={showTimestamps}
-      onToggleTimestamps={toggleTimestamps}
-      invertedView={invertedView}
-      onToggleInverted={toggleInverted}
-      searchOpen={searchOpen}
-      onSearchOpenChange={setSearchOpen}
-    />
+    <>
+      <ChatScreen
+        key={active.meta.id}
+        active={active}
+        notice={notice}
+        onBack={handleBack}
+        onSetYou={handleSetYou}
+        showTimestamps={showTimestamps}
+        onToggleTimestamps={toggleTimestamps}
+        invertedView={invertedView}
+        onToggleInverted={toggleInverted}
+        searchOpen={searchOpen}
+        onSearchOpenChange={setSearchOpen}
+        onSwitchToInstaUi={() => setInstaUi(true)}
+        onExportJson={() => setExportModalOpen(true)}
+      />
+      {exportModal}
+    </>
   );
 }

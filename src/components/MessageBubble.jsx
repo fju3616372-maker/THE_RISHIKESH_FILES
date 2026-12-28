@@ -9,6 +9,7 @@ import {
   Reply,
   Info,
   Sticker,
+  Paperclip,
 } from 'lucide-react';
 import { formatTimestamp } from '../utils/layout.js';
 import { useMediaUrl } from '../hooks/useMediaUrl.js';
@@ -206,6 +207,18 @@ export default function MessageBubble({
     );
   }
 
+  // Unavailable attachments (e.g. reported snapshots where Meta omitted media)
+  if (msg.type === 'Unavailable' && !msg.content && !msg.photos?.length && !msg.videos?.length && !msg.audioFiles?.length && !msg.share && !msg.sticker) {
+    return (
+      <div className={`flex px-3 py-0.5 sm:px-4 ${isRight ? 'justify-end' : 'justify-start'}`}>
+        <div className="unsent-message flex items-center gap-1.5 text-xs text-ig-text-tertiary">
+          <Paperclip size={12} />
+          <span>Attachment unavailable</span>
+        </div>
+      </div>
+    );
+  }
+
   // Call messages
   if (msg.isCall) {
     const duration = msg.callDuration || 0;
@@ -328,7 +341,7 @@ export default function MessageBubble({
           {/* Text content */}
           {msg.content && (
             <p
-              className={`whitespace-pre-wrap break-words px-3.5 py-2 text-[15px] leading-snug ${
+              className={`whitespace-pre-wrap break-words [overflow-wrap:anywhere] px-3.5 py-2 text-[15px] leading-snug ${
                 isSent ? 'text-white' : 'text-ig-text-primary'
               }`}
             >
