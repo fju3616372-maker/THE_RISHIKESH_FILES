@@ -4,9 +4,9 @@ import fs from 'node:fs'
 import path from 'node:path'
 import { defineConfig } from 'vite'
 
-// Strict Content-Security-Policy for production builds. `connect-src 'self'`
-// blocks all third-party requests while allowing same-origin lazy loading of
-// split chat chunks (`./FILES/1_part*.json`) and media files (`./FILES/1/...`).
+// Strict Content-Security-Policy for production builds. Allows same-origin
+// split chunks/media, GitHub Release bundle downloads for first-load auto
+// import, and Kilo AI Gateway requests for the per-chat Ask AI assistant.
 // Only applied on build: the dev server needs a websocket for HMR.
 const CSP = [
   "default-src 'self'",
@@ -17,7 +17,7 @@ const CSP = [
   "img-src 'self' blob: data:",
   "media-src 'self' blob:",
   "font-src 'self' data:",
-  "connect-src 'self'",
+  "connect-src 'self' https://github.com https://objects.githubusercontent.com https://*.githubusercontent.com https://ai-gateway.kilo.ai https://api.kilo.ai",
   "object-src 'none'",
   "form-action 'none'",
   "base-uri 'none'",

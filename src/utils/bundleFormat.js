@@ -371,10 +371,15 @@ function yieldMacrotask() {
  * chats appear FIRST and media/feed/videos load systematically in small,
  * crash-safe batches without hitting V8's string limit or freezing the UI.
  */
-async function streamCompiledBundleBlob(blob, onProgress, onStage) {
-  const reader = blob.stream().getReader();
+export async function streamCompiledBundleFromStream(
+  readableStream,
+  totalBytes,
+  onProgress,
+  onStage,
+  signal,
+) {
+  const reader = readableStream.getReader();
   const decoder = new TextDecoder();
-  const totalBytes = blob.size || 0;
   let bytesRead = 0;
 
   let section = null; // null | 'chats' | 'chatMedia' | 'feedMedia' | 'heavyMedia'
@@ -601,6 +606,10 @@ async function streamCompiledBundleBlob(blob, onProgress, onStage) {
 
   let streamDone = false;
   while (!streamDone) {
+    if (signal?.aborted) {
+      await reader.cancel().catch(() => {});
+      throw new DOMException('Cancelled', 'AbortError');
+    }
     const { done, value } = await reader.read();
     if (done) {
       streamDone = true;
@@ -627,6 +636,10 @@ async function streamCompiledBundleBlob(blob, onProgress, onStage) {
     totalMedia: mediaCount,
     totalFeed: feedCount,
   };
+}
+
+async function streamCompiledBundleBlob(blob, onProgress, onStage) {
+  return streamCompiledBundleFromStream(blob.stream(), blob.size || 0, onProgress, onStage);
 }
 
 /**

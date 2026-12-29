@@ -33,12 +33,17 @@ import {
 } from './storage/db.js';
 
 const INSTA_UI_KEY = 'rishikesh_files_insta_ui';
+const AUTOLOAD_CANCEL_KEY = 'rishikesh_files_autoload_cancelled';
+const DEFAULT_REMOTE_BUNDLE_URL =
+  'https://github.com/fju3616372-maker/THE_RISHIKESH_FILES/releases/download/v0.01-Mathi/THE_RISHIKESH_FILES_20262912_26h1.json';
 
 function readInstaUiPref() {
   try {
-    return window.localStorage.getItem(INSTA_UI_KEY) === '1';
+    const saved = window.localStorage.getItem(INSTA_UI_KEY);
+    if (saved === '0') return false;
+    return true;
   } catch {
-    return false;
+    return true;
   }
 }
 
@@ -48,6 +53,116 @@ function writeInstaUiPref(on) {
   } catch {
     // Ignore storage errors (private mode)
   }
+}
+
+function readAutoLoadCancelled() {
+  try {
+    return window.sessionStorage.getItem(AUTOLOAD_CANCEL_KEY) === '1';
+  } catch {
+    return false;
+  }
+}
+
+function writeAutoLoadCancelled(cancelled) {
+  try {
+    if (cancelled) window.sessionStorage.setItem(AUTOLOAD_CANCEL_KEY, '1');
+    else window.sessionStorage.removeItem(AUTOLOAD_CANCEL_KEY);
+  } catch {
+    // Ignore storage errors (private mode)
+  }
+}
+
+function AutoLoadScreen({ status, error, isCorsOrNetwork, onCancel, onRetry, onImportManually }) {
+  const isError = Boolean(error);
+  const heading = status?.phase === 'loading_chats' ? 'Loading chats…' : 'Loading files…';
+  const pct = typeof status?.percent === 'number' ? status.percent : 0;
+
+  return (
+    <div className="flex h-full w-full flex-col items-center justify-center bg-ig-bg px-6 py-10 text-center text-ig-text-primary">
+      <div className="flex w-full max-w-sm flex-col items-center gap-5">
+        <div className="flex h-16 w-16 items-center justify-center rounded-2xl ig-gradient text-white shadow-lg">
+          <svg width="34" height="34" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+            <rect width="20" height="20" x="2" y="2" rx="5" ry="5" />
+            <path d="M16 11.37A4 4 0 1 1 12.63 8 4 4 0 0 1 16 11.37z" />
+            <line x1="17.5" x2="17.51" y1="6.5" y2="6.5" />
+          </svg>
+        </div>
+
+        <div className="flex flex-col gap-1">
+          <h1 className="font-display text-xl font-bold tracking-tight text-ig-text-primary">
+            THE_RISHIKESH_FILES
+          </h1>
+          {!isError && (
+            <p className="text-sm font-medium text-ig-text-secondary" role="status" aria-live="polite">
+              {heading}
+            </p>
+          )}
+        </div>
+
+        {!isError ? (
+          <>
+            <div className="w-full overflow-hidden rounded-full bg-ig-surface-elevated">
+              <div
+                className={`h-2 rounded-full ig-gradient transition-all duration-300 ${pct > 0 ? '' : 'w-1/3 animate-pulse'}`}
+                style={pct > 0 ? { width: `${Math.max(4, Math.min(100, pct))}%` } : undefined}
+              />
+            </div>
+            {status?.label && (
+              <p className="text-xs text-ig-text-tertiary">
+                {status.label}
+              </p>
+            )}
+            <button
+              type="button"
+              onClick={onCancel}
+              className="mt-2 flex min-h-11 min-w-36 items-center justify-center rounded-full border border-ig-border-light bg-ig-surface px-6 text-sm font-semibold text-ig-text-primary transition-colors hover:bg-ig-surface-hover"
+              id="btn-autoload-cancel"
+            >
+              Cancel
+            </button>
+          </>
+        ) : (
+          <div className="flex w-full flex-col gap-3 rounded-2xl border border-danger/35 bg-danger/10 p-4 text-left">
+            <p className="text-sm font-semibold text-danger">
+              Could not auto-load the file
+            </p>
+            <p className="text-xs leading-relaxed text-ig-text-secondary">
+              {error}
+            </p>
+            {isCorsOrNetwork && (
+              <p className="text-[11px] leading-relaxed text-ig-text-tertiary">
+                You can download the JSON file directly below, then import it manually.
+              </p>
+            )}
+            <div className="mt-1 flex flex-col gap-2">
+              <button
+                type="button"
+                onClick={onRetry}
+                className="flex min-h-11 w-full items-center justify-center rounded-xl bg-accent-solid px-4 text-sm font-semibold text-white"
+              >
+                Retry
+              </button>
+              <a
+                href={DEFAULT_REMOTE_BUNDLE_URL}
+                target="_blank"
+                rel="noopener noreferrer"
+                className="flex min-h-11 w-full items-center justify-center rounded-xl border border-ig-border bg-ig-bg px-4 text-sm font-medium text-ig-text-primary hover:bg-ig-surface-hover"
+              >
+                Download JSON directly
+              </a>
+              <button
+                type="button"
+                onClick={onImportManually}
+                className="flex min-h-11 w-full items-center justify-center rounded-xl border border-ig-border bg-ig-surface px-4 text-sm font-medium text-ig-text-secondary hover:bg-ig-surface-hover hover:text-ig-text-primary"
+              >
+                Import file manually
+              </button>
+            </div>
+          </div>
+        )}
+      </div>
+    </div>
+  );
 }
 
 function memoryMediaSource(media = [], extraMap = null) {
@@ -188,6 +303,12 @@ export default function App() {
   const [searchOpen, setSearchOpen] = useState(false);
   const [instaUiMode, setInstaUiMode] = useState(readInstaUiPref);
   const [exportModalOpen, setExportModalOpen] = useState(false);
+  const [autoLoadPhase, setAutoLoadPhase] = useState('idle'); // 'idle' | 'loading' | 'error' | 'done' | 'cancelled'
+  const [autoLoadStatus, setAutoLoadStatus] = useState(null);
+  const [autoLoadError, setAutoLoadError] = useState(null);
+  const [autoLoadCors, setAutoLoadCors] = useState(false);
+  const [vaultReady, setVaultReady] = useState(false);
+  const autoLoadStartedRef = useRef(false);
   const workerRef = useRef(null);
   const sessionMediaRef = useRef(new Map()); // chatId -> Map<name, Blob> for progressive imports
   const { supported: fsSupported, isFullscreen, toggleFullscreen } = useFullscreen();
@@ -228,8 +349,14 @@ export default function App() {
             setStorage(estimate);
           }
         }
+        if (!cancelled) setVaultReady(true);
       })
-      .catch(() => !cancelled && setVault({ unavailable: true }));
+      .catch(() => {
+        if (!cancelled) {
+          setVault({ unavailable: true });
+          setVaultReady(true);
+        }
+      });
     return () => {
       cancelled = true;
     };
@@ -370,13 +497,7 @@ export default function App() {
     if (chatsCopy.length > 0) openInMemory(chatsCopy[0], false);
   }, [keepInSession, openInMemory]);
 
-  const handleFiles = useCallback((files) => {
-    setError(null);
-    setNotice(null);
-    setReimport(null);
-    setBusy('Reading and parsing…');
-    setBgProgress(null);
-
+  const runWorkerJob = useCallback((message, { isAutoLoad = false } = {}) => {
     workerRef.current?.terminate();
     const worker = new ParseWorker();
     workerRef.current = worker;
@@ -392,6 +513,7 @@ export default function App() {
         stage,
         done,
         progress,
+        autoStatus,
         chats,
         items,
         feedMedia: nextFeed,
@@ -399,11 +521,21 @@ export default function App() {
         totalChats,
         totalFeed,
         error: parseError,
+        isCorsOrNetwork,
+        isAborted,
       } = evt.data;
+
+      if (autoStatus && isAutoLoad) {
+        setAutoLoadStatus(autoStatus);
+        if (autoStatus.phase === 'streaming_media') {
+          setBgProgress(autoStatus.label);
+        }
+        return;
+      }
 
       if (progress) {
         if (sawChatsStage) setBgProgress(progress);
-        else setBusy(progress);
+        else if (!isAutoLoad) setBusy(progress);
         return;
       }
 
@@ -413,9 +545,12 @@ export default function App() {
           loadedChatCount += chats.length;
           for (const c of chats) importedChatsById.set(c.id, c);
           setBusy(null);
-          setBgProgress('Chats ready! Loading media in background…');
+          setBgProgress('Chats ready · loading media…');
           keepInSession(chats);
-          if (chats.length > 1) {
+          if (isAutoLoad) {
+            setAutoLoadPhase('done');
+            setInstaUi(true);
+          } else if (chats.length > 1) {
             setNotice(`Opened ${chats.length} chats right away. Photos, audio & videos are loading systematically in the background.`);
           }
         } else if ((stage === 'chatMedia' || stage === 'heavyMedia') && Array.isArray(items) && items.length > 0) {
@@ -458,20 +593,32 @@ export default function App() {
       workerRef.current = null;
 
       if (parseError) {
+        if (isAutoLoad && isAborted) {
+          setBgProgress(null);
+          return;
+        }
+        if (isAutoLoad && !sawChatsStage) {
+          setAutoLoadError(parseError);
+          setAutoLoadCors(Boolean(isCorsOrNetwork));
+          setAutoLoadPhase('error');
+          setBgProgress(null);
+          return;
+        }
         setError(parseError);
         setBusy(null);
         setBgProgress(null);
       } else if (done) {
         setBusy(null);
         setBgProgress(null);
+        if (isAutoLoad) setAutoLoadPhase('done');
         const finalChats = totalChats || loadedChatCount;
         const finalFeed = totalFeed || loadedFeedCount;
         if (finalChats === 0 && finalFeed > 0) {
           setNotice(`Loaded ${finalFeed} non-chat media items into Home & Reels.`);
           setInstaUi(true);
         } else if (finalFeed > 0) {
-          setNotice(`Loaded ${finalChats} ${finalChats === 1 ? 'chat' : 'chats'} and ${finalFeed} non-chat media items (available in Insta UI Home & Reels).`);
-        } else {
+          setNotice(`Loaded ${finalChats} ${finalChats === 1 ? 'chat' : 'chats'} and ${finalFeed} non-chat media items.`);
+        } else if (!isAutoLoad) {
           setNotice('All chats and media finished loading.');
         }
       } else {
@@ -481,21 +628,99 @@ export default function App() {
     };
 
     worker.onerror = () => {
-      setError('An unexpected error occurred during parsing.');
+      if (isAutoLoad && !sawChatsStage) {
+        setAutoLoadError('An unexpected error occurred while loading the remote file.');
+        setAutoLoadCors(false);
+        setAutoLoadPhase('error');
+      } else {
+        setError('An unexpected error occurred during parsing.');
+      }
       setBusy(null);
       setBgProgress(null);
       worker.terminate();
       workerRef.current = null;
     };
 
-    worker.postMessage({
+    worker.postMessage(message);
+  }, [handleParsed, keepInSession, setInstaUi]);
+
+  const handleFiles = useCallback((files) => {
+    setError(null);
+    setNotice(null);
+    setReimport(null);
+    setBusy('Reading and parsing…');
+    setBgProgress(null);
+    setAutoLoadPhase('done');
+    writeAutoLoadCancelled(true);
+
+    runWorkerJob({
       files: files.map((file) => ({
         name: file.name,
         relativePath: file.relativePath || file.webkitRelativePath || '',
         blob: file,
       })),
     });
-  }, [handleParsed, keepInSession]);
+  }, [runWorkerJob]);
+
+  const startRemoteAutoLoad = useCallback(() => {
+    setError(null);
+    setNotice(null);
+    setAutoLoadError(null);
+    setAutoLoadCors(false);
+    setAutoLoadStatus({ phase: 'loading_files', bytesRead: 0, totalBytes: 0, percent: 0, label: 'Loading files…' });
+    setAutoLoadPhase('loading');
+    writeAutoLoadCancelled(false);
+    runWorkerJob({ url: DEFAULT_REMOTE_BUNDLE_URL }, { isAutoLoad: true });
+  }, [runWorkerJob]);
+
+  const handleCancelAutoLoad = useCallback(() => {
+    try {
+      workerRef.current?.postMessage({ cancel: true });
+    } catch {
+      // Ignore postMessage failure if already terminated
+    }
+    workerRef.current?.terminate();
+    workerRef.current = null;
+    setBusy(null);
+    setBgProgress(null);
+    setAutoLoadError(null);
+    setAutoLoadPhase('cancelled');
+    writeAutoLoadCancelled(true);
+    setInstaUi(false);
+  }, [setInstaUi]);
+
+  const handleCancelBgLoad = useCallback(() => {
+    try {
+      workerRef.current?.postMessage({ cancel: true });
+    } catch {
+      // Ignore
+    }
+    workerRef.current?.terminate();
+    workerRef.current = null;
+    setBgProgress(null);
+  }, []);
+
+  // Automatically load the default remote bundle on first open unless cancelled
+  // or saved chats already exist.
+  useEffect(() => {
+    if (!vaultReady || autoLoadStartedRef.current) return;
+    if (library.length > 0 || sessionChats.length > 0 || feedMedia.length > 0) {
+      autoLoadStartedRef.current = true;
+      return;
+    }
+    if (readAutoLoadCancelled()) {
+      autoLoadStartedRef.current = true;
+      return;
+    }
+    if (vault?.exists && !vault.unlocked) {
+      autoLoadStartedRef.current = true;
+      return;
+    }
+    autoLoadStartedRef.current = true;
+    queueMicrotask(() => {
+      startRemoteAutoLoad();
+    });
+  }, [vaultReady, library.length, sessionChats.length, feedMedia.length, vault, startRemoteAutoLoad]);
 
   const handleVaultSubmit = useCallback(async (passphrase) => {
     try {
@@ -550,6 +775,8 @@ export default function App() {
     setNotice(null);
     setBusy(null);
     setBgProgress(null);
+    setAutoLoadPhase('cancelled');
+    writeAutoLoadCancelled(true);
     setInstaUi(false);
     refreshLibrary();
   }, [vault, setInstaUi, refreshLibrary]);
@@ -645,6 +872,7 @@ export default function App() {
   const handleUploadFromInsta = useCallback(() => {
     setActive(null);
     setSearchOpen(false);
+    writeAutoLoadCancelled(true);
     setInstaUi(false);
   }, [setInstaUi]);
 
@@ -749,17 +977,6 @@ export default function App() {
     }
   }, [sessionChats]);
 
-  const bgProgressBanner = bgProgress && (
-    <div
-      className="fixed bottom-16 left-1/2 z-40 flex max-w-[92vw] -translate-x-1/2 items-center gap-2 rounded-full border border-accent/40 bg-ig-surface-elevated/95 px-4 py-2 text-xs font-medium text-ig-text-primary shadow-xl backdrop-blur-md md:bottom-4"
-      role="status"
-      aria-live="polite"
-    >
-      <span className="h-2 w-2 shrink-0 animate-pulse rounded-full bg-accent" aria-hidden="true" />
-      <span className="truncate">{bgProgress}</span>
-    </div>
-  );
-
   const exportModal = exportModalOpen && (
     <ExportJsonModal
       chats={libraryChats}
@@ -770,7 +987,21 @@ export default function App() {
     />
   );
 
-  // Instagram Web UI mode
+  // First-open auto-load screen: only a Cancel button until user cancels or fails
+  if (autoLoadPhase === 'loading' || autoLoadPhase === 'error') {
+    return (
+      <AutoLoadScreen
+        status={autoLoadStatus}
+        error={autoLoadPhase === 'error' ? autoLoadError : null}
+        isCorsOrNetwork={autoLoadCors}
+        onCancel={handleCancelAutoLoad}
+        onRetry={startRemoteAutoLoad}
+        onImportManually={handleCancelAutoLoad}
+      />
+    );
+  }
+
+  // Instagram Web UI mode (default)
   if (instaUiMode) {
     return (
       <>
@@ -794,9 +1025,10 @@ export default function App() {
           searchOpen={searchOpen}
           onSearchOpenChange={setSearchOpen}
           busy={busy}
+          bgProgress={bgProgress}
+          onCancelBgLoad={bgProgress ? handleCancelBgLoad : null}
           error={error}
         />
-        {bgProgressBanner}
         {exportModal}
       </>
     );
@@ -880,7 +1112,6 @@ export default function App() {
             onExportJson={libraryChats.length > 0 || feedMedia.length > 0 ? () => setExportModalOpen(true) : null}
           />
         </DropZone>
-        {bgProgressBanner}
         {exportModal}
       </div>
     );
@@ -893,6 +1124,8 @@ export default function App() {
         key={active.meta.id}
         active={active}
         notice={notice}
+        bgProgress={bgProgress}
+        onCancelBgLoad={bgProgress ? handleCancelBgLoad : null}
         onBack={handleBack}
         onSetYou={handleSetYou}
         showTimestamps={showTimestamps}
@@ -904,7 +1137,6 @@ export default function App() {
         onSwitchToInstaUi={() => setInstaUi(true)}
         onExportJson={() => setExportModalOpen(true)}
       />
-      {bgProgressBanner}
       {exportModal}
     </>
   );
