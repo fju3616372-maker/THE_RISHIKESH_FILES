@@ -41,14 +41,14 @@ const STANDALONE_STARTER_PROMPTS = [
 ];
 
 const QUICK_MODELS = [
-  { id: AUTO_MODEL_MODE, label: 'Auto (All)' },
+  { id: AUTO_MODEL_MODE, label: 'Auto (Kilo first)' },
+  { id: 'kilo-auto/free', label: 'kilo-auto/free' },
   { id: 'gpt-oss-120b', label: 'gpt-oss-120b' },
   { id: 'codestral', label: 'codestral' },
   { id: 'qwen', label: 'qwen' },
   { id: 'deepseek', label: 'deepseek' },
   { id: 'openai', label: 'openai (G4F)' },
   { id: 'qwen-coder', label: 'qwen-coder' },
-  { id: 'kilo-auto/free', label: 'kilo-auto/free' },
 ];
 
 /**
@@ -379,7 +379,7 @@ export default function AskAiSheet({
             <div className="flex flex-col gap-1.5">
               <div className="flex items-center justify-between gap-2">
                 <span className="text-[11px] text-ig-text-tertiary">
-                  Chain: LLM7.io → G4F Auto → Pollinations → Kilo AI
+                  Chain: Kilo AI → LLM7.io → G4F Auto → Pollinations
                 </span>
                 <button
                   type="button"

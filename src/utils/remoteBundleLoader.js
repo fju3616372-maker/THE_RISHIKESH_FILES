@@ -20,6 +20,16 @@ export async function loadCompiledBundleFromUrl(
 
   onStatus?.({ phase: 'loading_files', bytesRead: 0, totalBytes: 0, percent: 0, label: 'Loading files…' });
 
+  const isGitHubRelease = /github\.com\/.+\/releases\/download\//i.test(url);
+  const timeoutController = new AbortController();
+  const onParentAbort = () => timeoutController.abort();
+  let timedOut = false;
+  const timer = setTimeout(() => {
+    timedOut = true;
+    timeoutController.abort();
+  }, 20000);
+  signal?.addEventListener('abort', onParentAbort, { once: true });
+
   let response;
   try {
     response = await fetch(url, {
@@ -27,16 +37,30 @@ export async function loadCompiledBundleFromUrl(
       mode: 'cors',
       credentials: 'omit',
       redirect: 'follow',
-      signal,
+      signal: timeoutController.signal,
     });
   } catch (err) {
+    if (signal?.aborted) {
+      throw new DOMException('Download cancelled', 'AbortError');
+    }
+    if (timedOut) {
+      const timeoutErr = new Error(
+        'Timed out connecting to the remote JSON file. Check your connection or download it manually.',
+        { cause: err },
+      );
+      timeoutErr.isCorsOrNetwork = true;
+      throw timeoutErr;
+    }
     if (err?.name === 'AbortError') throw err;
-    const wrapped = new Error(
-      'Could not download the file directly in the browser. GitHub Releases or your network may block cross-origin browser downloads.',
-      { cause: err },
-    );
+    const message = isGitHubRelease
+      ? 'GitHub Releases blocks direct browser downloads (CORS): its 302 redirect to objects.githubusercontent.com omits Access-Control-Allow-Origin headers.'
+      : 'Could not download the file directly in the browser due to a network or CORS restriction.';
+    const wrapped = new Error(message, { cause: err });
     wrapped.isCorsOrNetwork = true;
     throw wrapped;
+  } finally {
+    clearTimeout(timer);
+    signal?.removeEventListener('abort', onParentAbort);
   }
 
   if (!response.ok) {

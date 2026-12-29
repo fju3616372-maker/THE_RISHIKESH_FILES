@@ -3,10 +3,10 @@
  *
  * Chains free OpenAI-compatible endpoints so rate limits (429), downtime,
  * CORS errors, or empty responses automatically fall back to the next router:
- *   1. LLM7.io (`https://api.llm7.io/v1`)
- *   2. GPT4Free Public (`https://g4f.space/api/auto`)
- *   3. Pollinations.ai via G4F proxy (`https://g4f.space/api/pollinations`)
- *   4. Kilo AI Gateway (`https://ai-gateway.kilo.ai/api/v1` + fallback host)
+ *   1. Kilo AI Gateway (`https://ai-gateway.kilo.ai/api/v1` + fallback host)
+ *   2. LLM7.io (`https://api.llm7.io/v1`)
+ *   3. GPT4Free Public (`https://g4f.space/api/auto`)
+ *   4. Pollinations.ai via G4F proxy (`https://g4f.space/api/pollinations`)
  *
  * Also loads standalone `/PROMPT.md` with `cache: 'no-store'` and forwards
  * it seamlessly in the system prompt alongside the app's grounding rules.
@@ -16,6 +16,22 @@
 export const AUTO_MODEL_MODE = 'auto';
 
 export const FREE_AI_CHAIN = [
+  {
+    id: 'kilo-primary',
+    provider: 'Kilo AI',
+    url: 'https://ai-gateway.kilo.ai/api/v1/chat/completions',
+    dummyKey: '',
+    model: 'kilo-auto/free',
+    supportsUserKey: true,
+  },
+  {
+    id: 'kilo-secondary',
+    provider: 'Kilo AI',
+    url: 'https://api.kilo.ai/api/gateway/chat/completions',
+    dummyKey: '',
+    model: 'kilo-auto/free',
+    supportsUserKey: true,
+  },
   {
     id: 'llm7-gpt-oss',
     provider: 'LLM7.io',
@@ -72,25 +88,9 @@ export const FREE_AI_CHAIN = [
     dummyKey: 'none',
     model: 'deepseek',
   },
-  {
-    id: 'kilo-primary',
-    provider: 'Kilo AI',
-    url: 'https://ai-gateway.kilo.ai/api/v1/chat/completions',
-    dummyKey: '',
-    model: 'kilo-auto/free',
-    supportsUserKey: true,
-  },
-  {
-    id: 'kilo-secondary',
-    provider: 'Kilo AI',
-    url: 'https://api.kilo.ai/api/gateway/chat/completions',
-    dummyKey: '',
-    model: 'kilo-auto/free',
-    supportsUserKey: true,
-  },
 ];
 
-export const DEFAULT_MODEL_LABEL = 'Auto (Free Router Chain)';
+export const DEFAULT_MODEL_LABEL = 'Kilo Auto + Free Chain';
 const MATHI_SETTINGS_KEY = 'rishikesh_files_mathi_ai_settings';
 
 const BASE_MATHI_PROMPT = [
