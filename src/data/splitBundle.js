@@ -150,7 +150,12 @@ function fetchPartChats(partFile) {
       }
       const text = (await res.text()).replace(/^\uFEFF/, '');
       const data = JSON.parse(text);
-      const rawList = Array.isArray(data?.chats) ? data.chats : (Array.isArray(data) ? data : [data]);
+      let rawList = [data];
+      if (Array.isArray(data?.chats)) {
+        rawList = data.chats;
+      } else if (Array.isArray(data)) {
+        rawList = data;
+      }
       const byId = new Map();
       for (const rawChat of rawList) {
         if (!rawChat || typeof rawChat !== 'object') continue;

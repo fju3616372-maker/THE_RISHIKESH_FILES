@@ -679,8 +679,8 @@ export default function App() {
         for (const [k, v] of extraMap.entries()) {
           if (!merged.has(k)) merged.set(k, v);
         }
-        const media = [...merged.entries()].map(([name, blob]) => ({ name, blob }));
-        return { ...session, media, mediaNames: [...merged.keys()] };
+        const mergedMedia = [...merged.entries()].map(([name, blob]) => ({ name, blob }));
+        return { ...session, media: mergedMedia, mediaNames: [...merged.keys()] };
       }
       return { ...session, mediaNames: (session.media || []).map((m) => m.name) };
     }

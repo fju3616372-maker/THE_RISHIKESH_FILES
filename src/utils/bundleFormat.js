@@ -463,7 +463,7 @@ async function streamCompiledBundleBlob(blob, onProgress, onStage) {
         }
       }
     } else if (section === 'feedMedia') {
-      let item = null;
+      let item;
       try {
         [item] = normalizeCompiledFeed([parsed]);
       } catch {
