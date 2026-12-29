@@ -381,6 +381,9 @@ export default function App() {
     const worker = new ParseWorker();
     workerRef.current = worker;
     let sawChatsStage = false;
+    let replacedFeed = false;
+    let loadedFeedCount = 0;
+    let loadedChatCount = 0;
     const importedChatsById = new Map();
 
     worker.onmessage = (evt) => {
@@ -393,6 +396,8 @@ export default function App() {
         items,
         feedMedia: nextFeed,
         feedTotalCount: nextFeedTotal,
+        totalChats,
+        totalFeed,
         error: parseError,
       } = evt.data;
 
@@ -405,6 +410,7 @@ export default function App() {
       if (partial) {
         if (stage === 'chats' && Array.isArray(chats) && chats.length > 0) {
           sawChatsStage = true;
+          loadedChatCount += chats.length;
           for (const c of chats) importedChatsById.set(c.id, c);
           setBusy(null);
           setBgProgress('Chats ready! Loading media in background…');
@@ -432,10 +438,18 @@ export default function App() {
               return { ...prev, media: memoryMediaSource(fresh?.media || [], extraMap) };
             });
           }
-        } else if (stage === 'feedMedia' && Array.isArray(nextFeed || items) && (items || nextFeed).length > 0) {
+        } else if (stage === 'feedMedia') {
           const batch = items || nextFeed;
-          setFeedMedia((prev) => [...prev, ...batch]);
-          if (nextFeedTotal) setFeedTotalCount(nextFeedTotal);
+          if (Array.isArray(batch) && batch.length > 0) {
+            loadedFeedCount += batch.length;
+            if (!replacedFeed) {
+              replacedFeed = true;
+              setFeedMedia(batch);
+            } else {
+              setFeedMedia((prev) => [...prev, ...batch]);
+            }
+            setFeedTotalCount(nextFeedTotal || loadedFeedCount);
+          }
         }
         return;
       }
@@ -450,7 +464,16 @@ export default function App() {
       } else if (done) {
         setBusy(null);
         setBgProgress(null);
-        setNotice('All chats and media finished loading.');
+        const finalChats = totalChats || loadedChatCount;
+        const finalFeed = totalFeed || loadedFeedCount;
+        if (finalChats === 0 && finalFeed > 0) {
+          setNotice(`Loaded ${finalFeed} non-chat media items into Home & Reels.`);
+          setInstaUi(true);
+        } else if (finalFeed > 0) {
+          setNotice(`Loaded ${finalChats} ${finalChats === 1 ? 'chat' : 'chats'} and ${finalFeed} non-chat media items (available in Insta UI Home & Reels).`);
+        } else {
+          setNotice('All chats and media finished loading.');
+        }
       } else {
         setBgProgress(null);
         handleParsed(chats, nextFeed || [], nextFeedTotal || 0);

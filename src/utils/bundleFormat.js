@@ -150,9 +150,9 @@ export function dataUrlToBlob(dataUrl, fallbackMime = 'application/octet-stream'
 
   const header = dataUrl.slice(5, comma);
   const payload = dataUrl.slice(comma + 1);
-  const isBase64 = /;base64$/i.test(header);
+  const isBase64 = /;base64\s*$/i.test(header);
   const mimeMatch = header.match(/^([^;,]+)/);
-  const mime = mimeMatch ? mimeMatch[1] : fallbackMime;
+  const mime = mimeMatch ? mimeMatch[1].trim() : fallbackMime;
 
   try {
     if (isBase64) {
@@ -224,29 +224,43 @@ function normalizeCompiledMedia(list) {
   return items;
 }
 
-function normalizeCompiledFeed(list) {
+function inferFeedKind(entry, name, mime) {
+  const rawKind = typeof entry?.kind === 'string' ? entry.kind.toLowerCase() : '';
+  if (rawKind === 'video') return 'video';
+  if (rawKind === 'image') return 'image';
+  if (String(mime || '').toLowerCase().startsWith('video/')) return 'video';
+  if (VIDEO_EXT_RE.test(name || '')) return 'video';
+  return 'image';
+}
+
+function normalizeCompiledFeed(list, startIndex = 0) {
   if (!Array.isArray(list)) return [];
   const items = [];
   for (const [i, entry] of list.entries()) {
     if (!entry || typeof entry !== 'object') continue;
-    const { blob: entryBlob, dataUrl, type: entryType, id, category } = entry;
-    const name = normalizeMediaPath(entry.name || `media_${i}`);
-    const kind = entry.kind === 'video' ? 'video' : 'image';
+    const { blob: entryBlob, dataUrl, type: entryType, id, category, url, lowUrl, path: entryPath } = entry;
+    const name = normalizeMediaPath(entry.name || entryPath || `media_${startIndex + i}`);
     const mime = entryType || mimeFor(name);
+    const kind = inferFeedKind(entry, name, mime);
     let blob = null;
     if (entryBlob instanceof Blob) {
       blob = entryBlob;
     } else if (typeof dataUrl === 'string') {
       blob = dataUrlToBlob(dataUrl, mime);
     }
-    if (!blob) continue;
+    const directUrl = !blob && typeof (url || entryPath) === 'string' && /^(https?:\/\/|data:|blob:|\.\/|\/)/i.test(url || entryPath)
+      ? (url || entryPath)
+      : null;
+    if (!blob && !directUrl) continue;
     items.push({
-      id: id || `feed-${i}-${name}`,
+      id: id || `feed-${startIndex + i}-${name}`,
       name,
       kind,
       category: typeof category === 'string' ? category : 'media',
       timestamp: Number.isFinite(entry.timestamp) ? entry.timestamp : 0,
-      blob,
+      ...(blob ? { blob } : {}),
+      ...(directUrl ? { url: directUrl } : {}),
+      ...(typeof lowUrl === 'string' && lowUrl ? { lowUrl } : {}),
     });
   }
   return items;
@@ -465,7 +479,7 @@ async function streamCompiledBundleBlob(blob, onProgress, onStage) {
     } else if (section === 'feedMedia') {
       let item;
       try {
-        [item] = normalizeCompiledFeed([parsed]);
+        [item] = normalizeCompiledFeed([parsed], feedCount);
       } catch {
         return;
       }
@@ -969,5 +983,9 @@ export async function serializeFeedItemChunk(item, options) {
       dataUrl: await blobToDataUrl(item.blob),
     });
   }
-  return JSON.stringify(base);
+  return JSON.stringify({
+    ...base,
+    ...(item.url ? { url: item.url } : {}),
+    ...(item.lowUrl ? { lowUrl: item.lowUrl } : {}),
+  });
 }

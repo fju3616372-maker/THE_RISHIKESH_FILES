@@ -144,6 +144,18 @@ export default function ExportJsonModal({
     let completedFeed = resumeDraft?.completedFeed || 0;
     let completedVideos = resumeDraft?.completedVideos || 0;
     let totalBytes = resumeDraft?.totalBytes || 0;
+    const memChunks = new Map();
+
+    const saveChunkSafe = async (kind, index, text) => {
+      const stored = await saveExportChunk(kind, index, text);
+      if (!stored) memChunks.set(`${kind}:${index}`, text);
+    };
+
+    const readChunkSafe = async (kind, index) => {
+      const key = `${kind}:${index}`;
+      if (memChunks.has(key)) return memChunks.get(key);
+      return getExportChunk(kind, index);
+    };
 
     const persistMeta = async () => {
       await saveExportDraftMeta({
@@ -195,7 +207,7 @@ export default function ExportJsonModal({
 
       if (loadedChat) {
         const { chunk, allowedUris, stickerUris } = serializeChatTextOnlyChunk(loadedChat, exportOptions);
-        await saveExportChunk('chat', i, chunk);
+        await saveChunkSafe('chat', i, chunk);
         totalBytes += chunk.length;
 
         const sizeByName = new Map();
@@ -258,7 +270,7 @@ export default function ExportJsonModal({
           kind: entry.kind,
           size: blob?.size || entry.size || 0,
         });
-        await saveExportChunk('light', i, chunk);
+        await saveChunkSafe('light', i, chunk);
         totalBytes += chunk.length;
       }
 
@@ -292,7 +304,7 @@ export default function ExportJsonModal({
 
         const chunk = await serializeFeedItemChunk(item, exportOptions);
         if (chunk) {
-          await saveExportChunk('feed', pos, chunk);
+          await saveChunkSafe('feed', pos, chunk);
           totalBytes += chunk.length;
         }
       }
@@ -330,7 +342,7 @@ export default function ExportJsonModal({
           kind: 'video',
           size: blob?.size || entry.size || 0,
         });
-        await saveExportChunk('video', i, chunk);
+        await saveChunkSafe('video', i, chunk);
         totalBytes += chunk.length;
       }
 
@@ -377,7 +389,7 @@ export default function ExportJsonModal({
           if (sec.prefix) await writable.write(sec.prefix);
           let wroteAny = false;
           for (let i = 0; i < sec.count; i++) {
-            const chunk = await getExportChunk(sec.kind, i);
+            const chunk = await readChunkSafe(sec.kind, i);
             if (!chunk) continue;
             if (wroteAny) await writable.write(',');
             await writable.write(chunk);
@@ -404,7 +416,7 @@ export default function ExportJsonModal({
       if (sec.prefix) parts.push(sec.prefix);
       let wroteAny = false;
       for (let i = 0; i < sec.count; i++) {
-        const chunk = await getExportChunk(sec.kind, i);
+        const chunk = await readChunkSafe(sec.kind, i);
         if (!chunk) continue;
         if (wroteAny) parts.push(',');
         parts.push(chunk);
@@ -428,6 +440,18 @@ export default function ExportJsonModal({
     let totalBytes = resumeDraft?.totalBytes || 0;
     let completedChats = startChatIdx;
     let completedFeed = startFeedIdx;
+    const memChunks = new Map();
+
+    const saveChunkSafe = async (kind, index, text) => {
+      const stored = await saveExportChunk(kind, index, text);
+      if (!stored) memChunks.set(`${kind}:${index}`, text);
+    };
+
+    const readChunkSafe = async (kind, index) => {
+      const key = `${kind}:${index}`;
+      if (memChunks.has(key)) return memChunks.get(key);
+      return getExportChunk(kind, index);
+    };
 
     const metaBase = {
       progressive: false,
@@ -491,7 +515,7 @@ export default function ExportJsonModal({
       });
       if (stopRef.current || chunkText === null) break;
 
-      await saveExportChunk('chat', i, chunkText);
+      await saveChunkSafe('chat', i, chunkText);
       totalBytes += chunkText.length;
       completedChats = i + 1;
       await saveExportDraftMeta({ ...metaBase, completedChats, completedFeed, totalBytes });
@@ -518,7 +542,7 @@ export default function ExportJsonModal({
 
         const chunk = await serializeFeedItemChunk(item, exportOptions);
         if (chunk) {
-          await saveExportChunk('feed', i, chunk);
+          await saveChunkSafe('feed', i, chunk);
           totalBytes += chunk.length;
         }
         completedFeed = i + 1;
@@ -551,7 +575,7 @@ export default function ExportJsonModal({
     const parts = [header];
     let firstChat = true;
     for (let i = 0; i < chatIds.length; i++) {
-      const chunk = await getExportChunk('chat', i);
+      const chunk = await readChunkSafe('chat', i);
       if (!chunk) continue;
       if (!firstChat) parts.push(',');
       parts.push(chunk);
@@ -561,7 +585,7 @@ export default function ExportJsonModal({
     if (includeFeedNow) {
       let firstFeed = true;
       for (let i = 0; i < feedMedia.length; i++) {
-        const chunk = await getExportChunk('feed', i);
+        const chunk = await readChunkSafe('feed', i);
         if (!chunk) continue;
         if (!firstFeed) parts.push(',');
         parts.push(chunk);
@@ -764,6 +788,12 @@ export default function ExportJsonModal({
                   </label>
                 ))}
               </fieldset>
+
+              {feedMedia.length === 0 && (
+                <p className="rounded-xl border border-ig-border bg-ig-bg px-3 py-2 text-xs text-ig-text-secondary">
+                  No non-chat feed media is loaded in this session. To include Home &amp; Reels items in the JSON, import your Instagram .zip before exporting.
+                </p>
+              )}
 
               {embedMedia && includeVideos && (
                 <p className="rounded-xl border border-warn-border bg-warn-bg px-3 py-2 text-xs text-warn">

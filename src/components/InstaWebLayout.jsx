@@ -42,12 +42,12 @@ function previewText(chat) {
   return 'No messages';
 }
 
-function NavButton({ active, onClick, icon: Icon, label, id }) {
+function NavButton({ active, onClick, icon: Icon, label, id, badge = 0 }) {
   return (
     <button
       type="button"
       onClick={onClick}
-      className={`flex h-12 w-12 items-center justify-center rounded-xl transition-colors ${
+      className={`relative flex h-12 w-12 items-center justify-center rounded-xl transition-colors ${
         active
           ? 'bg-ig-surface-hover text-ig-text-primary'
           : 'text-ig-text-secondary hover:bg-ig-surface-hover hover:text-ig-text-primary'
@@ -58,6 +58,11 @@ function NavButton({ active, onClick, icon: Icon, label, id }) {
       id={id}
     >
       <Icon size={22} />
+      {badge > 0 && (
+        <span className="absolute right-1 top-1 flex h-4 min-w-4 items-center justify-center rounded-full bg-accent-solid px-1 text-[9px] font-bold text-white">
+          {badge > 99 ? '99+' : badge}
+        </span>
+      )}
     </button>
   );
 }
@@ -184,6 +189,11 @@ export default function InstaWebLayout({
 
   const youKnown = meta ? meta.participants.includes(meta.you) : false;
   const showingFeed = tab === 'home' || tab === 'reels';
+  const reelsCount = useMemo(
+    () => (Array.isArray(feedMedia) ? feedMedia.filter((item) => item.kind === 'video').length : 0),
+    [feedMedia],
+  );
+  const feedCount = Array.isArray(feedMedia) ? feedMedia.length : 0;
 
   return (
     <MediaContext value={activeChat?.media}>
@@ -210,6 +220,7 @@ export default function InstaWebLayout({
                 icon={Home}
                 label="Home feed (non-chat media)"
                 id="nav-home"
+                badge={feedCount}
               />
               <NavButton
                 active={tab === 'messages'}
@@ -224,6 +235,7 @@ export default function InstaWebLayout({
                 icon={Clapperboard}
                 label="Reels (non-chat videos)"
                 id="nav-reels"
+                badge={reelsCount}
               />
             </div>
           </div>

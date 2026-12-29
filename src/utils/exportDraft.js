@@ -54,8 +54,9 @@ export async function saveExportChunk(kind, index, text) {
   try {
     const db = await getDraftDB();
     await db.put(CHUNK_STORE, text, `${kind}:${index}`);
+    return true;
   } catch {
-    // Non-fatal: keep continuing even when IndexedDB quota is full
+    return false;
   }
 }
 
