@@ -16,7 +16,6 @@ import {
   Maximize2,
   Minimize2,
   Loader2,
-  Sparkles,
   MoreHorizontal,
   X,
 } from 'lucide-react';
@@ -24,6 +23,7 @@ import ChatView from './ChatView.jsx';
 import ChatToolbar from './ChatToolbar.jsx';
 import ChatMediaGrid from './ChatMediaGrid.jsx';
 import AskAiSheet from './AskAiSheet.jsx';
+import MathiAiRing from './MathiAiRing.jsx';
 import ThemePicker from './ThemePicker.jsx';
 import InstaFeed from './InstaFeed.jsx';
 import { MediaContext } from '../hooks/useMediaUrl.js';
@@ -130,6 +130,7 @@ export default function InstaWebLayout({
   const [moreMenuOpen, setMoreMenuOpen] = useState(false);
   const [mediaGridChatId, setMediaGridChatId] = useState(null);
   const [askAiChatId, setAskAiChatId] = useState(null);
+  const [mathiStandaloneOpen, setMathiStandaloneOpen] = useState(false);
   const [aiHistories, setAiHistories] = useState({});
   const deferredQuery = useDeferredValue(query);
   const chatRef = useRef(null);
@@ -168,10 +169,14 @@ export default function InstaWebLayout({
   );
 
   const activeAiHistory = meta ? (aiHistories[meta.id] || []) : [];
+  const standaloneAiHistory = aiHistories.__mathi_ai__ || [];
   const handleAiHistoryChange = useCallback((nextList) => {
     if (!meta) return;
     setAiHistories((prev) => ({ ...prev, [meta.id]: nextList }));
   }, [meta]);
+  const handleStandaloneHistoryChange = useCallback((nextList) => {
+    setAiHistories((prev) => ({ ...prev, __mathi_ai__: nextList }));
+  }, []);
 
   // Derive the account owner label purely from loaded chats
   const accountLabel = useMemo(() => {
@@ -239,7 +244,7 @@ export default function InstaWebLayout({
   );
   const feedCount = Array.isArray(feedMedia) ? feedMedia.length : 0;
 
-  const hideMobileNav = tab === 'messages' && Boolean(activeChat);
+  const hideMobileNav = tab === 'messages' && (Boolean(activeChat) || mathiStandaloneOpen);
 
   return (
     <MediaContext value={activeChat?.media}>
@@ -365,7 +370,7 @@ export default function InstaWebLayout({
               <aside
                 aria-label="Conversations"
                 className={`min-h-0 w-full shrink-0 flex-col border-r border-ig-border bg-ig-bg md:w-80 lg:w-96 ${
-                  activeChat ? 'hidden md:flex' : 'flex'
+                  activeChat || mathiStandaloneOpen ? 'hidden md:flex' : 'flex'
                 }`}
               >
                 <div className="flex shrink-0 items-center justify-between gap-2 border-b border-ig-border/70 px-4 py-3">
@@ -411,7 +416,7 @@ export default function InstaWebLayout({
                     <Search size={15} className="shrink-0 text-ig-text-tertiary" />
                     <input
                       type="text"
-                      placeholder="Search chats"
+                      placeholder="Search chats or ask Mathi AI"
                       value={sidebarSearch}
                       onChange={(e) => setSidebarSearch(e.target.value)}
                       className="w-full bg-transparent text-sm text-ig-text-primary placeholder:text-ig-text-tertiary focus:outline-none"
@@ -438,6 +443,39 @@ export default function InstaWebLayout({
                 </div>
 
                 <div className="gpu-scroll min-h-0 flex-1 overflow-y-auto overscroll-contain pb-3">
+                  {/* Pinned MATHI AI thread (parody of Meta AI in Instagram DMs) */}
+                  <button
+                    type="button"
+                    onClick={() => {
+                      onClearActiveChat();
+                      setMediaGridChatId(null);
+                      setAskAiChatId(null);
+                      setMathiStandaloneOpen(true);
+                    }}
+                    className={`flex w-full items-center gap-3 border-b border-ig-border/40 px-4 py-3 text-left transition-colors ${
+                      mathiStandaloneOpen ? 'bg-ig-surface-elevated' : 'hover:bg-ig-surface/60 active:bg-ig-surface'
+                    }`}
+                    id="btn-inbox-mathi-ai"
+                  >
+                    <div className="flex h-12 w-12 shrink-0 items-center justify-center rounded-full bg-ig-surface ring-1 ring-ig-border">
+                      <MathiAiRing size={30} />
+                    </div>
+                    <div className="min-w-0 flex-1">
+                      <div className="flex items-center justify-between gap-2">
+                        <span className="flex min-w-0 items-center gap-1.5">
+                          <span className="truncate text-sm font-bold text-ig-text-primary">MATHI AI</span>
+                          <span className="shrink-0 rounded-full bg-accent/15 px-1.5 py-0.5 text-[9px] font-bold uppercase tracking-wide text-accent">
+                            AI
+                          </span>
+                        </span>
+                        <span className="shrink-0 text-[10px] font-medium text-accent">Free</span>
+                      </div>
+                      <p className="mt-0.5 truncate text-xs text-ig-text-secondary">
+                        Ask anything · uses PROMPT.md
+                      </p>
+                    </div>
+                  </button>
+
                   {filteredChats.length === 0 ? (
                     <div className="flex flex-col items-center justify-center gap-3 p-8 text-center">
                       <p className="text-sm text-ig-text-tertiary">
@@ -459,12 +497,15 @@ export default function InstaWebLayout({
                   ) : (
                     <ul className="divide-y divide-ig-border/20">
                       {filteredChats.map((c) => {
-                        const isSelected = meta?.id === c.id;
+                        const isSelected = meta?.id === c.id && !mathiStandaloneOpen;
                         return (
                           <li key={c.id}>
                             <button
                               type="button"
-                              onClick={() => onSelectChat(c.id)}
+                              onClick={() => {
+                                setMathiStandaloneOpen(false);
+                                onSelectChat(c.id);
+                              }}
                               className={`flex w-full items-center gap-3 px-4 py-3 text-left transition-colors ${
                                 isSelected ? 'bg-ig-surface-elevated' : 'hover:bg-ig-surface/60 active:bg-ig-surface'
                               }`}
@@ -499,16 +540,24 @@ export default function InstaWebLayout({
               {/* Active chat pane */}
               <main
                 className={`min-h-0 flex-1 flex-col overflow-hidden bg-ig-bg ${
-                  activeChat || busy || error ? 'flex' : 'hidden md:flex'
+                  activeChat || mathiStandaloneOpen || busy || error ? 'flex' : 'hidden md:flex'
                 }`}
               >
-                {busy && !activeChat && (
+                {mathiStandaloneOpen && !activeChat && (
+                  <AskAiSheet
+                    variant="pane"
+                    history={standaloneAiHistory}
+                    onHistoryChange={handleStandaloneHistoryChange}
+                    onClose={() => setMathiStandaloneOpen(false)}
+                  />
+                )}
+                {busy && !activeChat && !mathiStandaloneOpen && (
                   <div className="flex flex-1 flex-col items-center justify-center gap-3 p-8 text-center">
                     <Loader2 size={28} className="animate-spin text-accent" aria-hidden="true" />
                     <p className="text-sm text-ig-text-secondary">{busy}</p>
                   </div>
                 )}
-                {error && !busy && !activeChat && (
+                {error && !busy && !activeChat && !mathiStandaloneOpen && (
                   <div className="flex flex-1 flex-col items-center justify-center gap-3 p-8 text-center">
                     <p className="max-w-sm rounded-xl border border-danger/40 bg-danger/10 px-4 py-3 text-sm text-danger">
                       {error}
@@ -580,17 +629,17 @@ export default function InstaWebLayout({
                       </div>
 
                       <div className="flex shrink-0 items-center gap-0.5 sm:gap-1">
-                        {/* Inline Ask AI button — no hanging FAB */}
+                        {/* Inline Mathi AI button — no hanging FAB */}
                         <button
                           type="button"
                           onClick={() => setAskAiChatId(meta.id)}
-                          className="flex h-9 items-center gap-1 rounded-full bg-accent/15 px-2.5 text-xs font-semibold text-accent transition-colors hover:bg-accent/25"
-                          aria-label="Ask AI about this chat"
-                          title="Ask AI (kilo-auto/free)"
+                          className="flex h-9 items-center gap-1.5 rounded-full border border-ig-border bg-ig-surface px-2.5 text-xs font-semibold text-ig-text-primary transition-colors hover:border-accent hover:bg-ig-surface-hover"
+                          aria-label="Open Mathi AI for this chat"
+                          title="Mathi AI (free router chain)"
                           id="btn-ask-ai"
                         >
-                          <Sparkles size={14} />
-                          <span className="hidden sm:inline">Ask AI</span>
+                          <MathiAiRing size={16} />
+                          <span className="hidden sm:inline">Mathi AI</span>
                         </button>
 
                         <button
@@ -692,7 +741,7 @@ export default function InstaWebLayout({
                     />
                   </>
                 )}
-                {!activeChat && !busy && !error && (
+                {!activeChat && !mathiStandaloneOpen && !busy && !error && (
                   <div className="flex flex-1 flex-col items-center justify-center p-8 text-center">
                     <div className="mb-4 flex h-20 w-20 items-center justify-center rounded-full border-2 border-ig-border text-ig-text-tertiary">
                       <Send size={34} className="-rotate-12" />

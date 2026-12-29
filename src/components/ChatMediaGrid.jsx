@@ -10,7 +10,6 @@ import {
   ChevronLeft,
   ChevronRight,
   Download,
-  Sparkles,
   Users,
   Calendar,
   MessageSquare,
@@ -18,6 +17,7 @@ import {
   Clock,
   ArrowRightLeft,
 } from 'lucide-react';
+import MathiAiRing from './MathiAiRing.jsx';
 import { useMediaUrl } from '../hooks/useMediaUrl.js';
 import { useNetworkQuality } from '../utils/networkQuality.js';
 import { avatarGradientFor, avatarInitial } from '../utils/avatar.js';
@@ -419,11 +419,11 @@ export default function ChatMediaGrid({
           <button
             type="button"
             onClick={onOpenAi}
-            className="flex h-9 shrink-0 items-center gap-1.5 rounded-full bg-accent/15 px-3 text-xs font-semibold text-accent transition-colors hover:bg-accent/25"
-            aria-label="Ask AI about this chat"
+            className="flex h-9 shrink-0 items-center gap-1.5 rounded-full border border-ig-border bg-ig-surface px-3 text-xs font-semibold text-ig-text-primary transition-colors hover:border-accent hover:bg-ig-surface-hover"
+            aria-label="Open Mathi AI for this chat"
           >
-            <Sparkles size={14} />
-            <span>Ask AI</span>
+            <MathiAiRing size={16} />
+            <span>Mathi AI</span>
           </button>
         )}
       </header>

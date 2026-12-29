@@ -1,10 +1,11 @@
 import { useState, useCallback, useRef, useEffect, useMemo, useDeferredValue } from 'react';
-import { ArrowLeft, Clock, ArrowRightLeft, Search, UserRound, ChevronDown, LayoutGrid, Download, Maximize2, Minimize2, Sparkles } from 'lucide-react';
+import { ArrowLeft, Clock, ArrowRightLeft, Search, UserRound, ChevronDown, LayoutGrid, Download, Maximize2, Minimize2 } from 'lucide-react';
 import ChatView from './ChatView.jsx';
 import StatsBar from './StatsBar.jsx';
 import ChatToolbar from './ChatToolbar.jsx';
 import ChatMediaGrid from './ChatMediaGrid.jsx';
 import AskAiSheet from './AskAiSheet.jsx';
+import MathiAiRing from './MathiAiRing.jsx';
 import ThemePicker from './ThemePicker.jsx';
 import { MediaContext } from '../hooks/useMediaUrl.js';
 import { useFullscreen } from '../hooks/useFullscreen.js';
@@ -332,15 +333,17 @@ function ChatHeader({
 
       <div className="flex shrink-0 items-center sm:gap-1.5">
         {onOpenAi && (
-          <HeaderToggle
-            on={false}
+          <button
+            type="button"
             onClick={onOpenAi}
-            label="Ask AI about this chat"
-            shortLabel="Ask AI"
-            icon={Sparkles}
+            className="flex h-9 shrink-0 items-center justify-center gap-1.5 rounded-full border border-ig-border bg-ig-surface px-2.5 text-xs font-semibold text-ig-text-primary transition-colors hover:border-accent hover:bg-ig-surface-hover sm:h-8 sm:px-3"
+            aria-label="Open Mathi AI for this chat"
+            title="Mathi AI (free router chain)"
             id="btn-chat-ask-ai"
-            title="Ask AI (kilo-auto/free)"
-          />
+          >
+            <MathiAiRing size={16} />
+            <span className="hidden sm:inline">Mathi AI</span>
+          </button>
         )}
         <HeaderToggle
           on={searchOpen}

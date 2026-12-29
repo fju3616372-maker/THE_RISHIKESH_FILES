@@ -5,8 +5,8 @@ import path from 'node:path'
 import { defineConfig } from 'vite'
 
 // Strict Content-Security-Policy for production builds. Allows same-origin
-// split chunks/media, GitHub Release bundle downloads for first-load auto
-// import, and Kilo AI Gateway requests for the per-chat Ask AI assistant.
+// split chunks/media, root PROMPT.md, GitHub Release bundle downloads for
+// first-load auto import, and keyless free AI router endpoints for Mathi AI.
 // Only applied on build: the dev server needs a websocket for HMR.
 const CSP = [
   "default-src 'self'",
@@ -17,7 +17,7 @@ const CSP = [
   "img-src 'self' blob: data:",
   "media-src 'self' blob:",
   "font-src 'self' data:",
-  "connect-src 'self' https://github.com https://objects.githubusercontent.com https://*.githubusercontent.com https://ai-gateway.kilo.ai https://api.kilo.ai",
+  "connect-src 'self' https://github.com https://objects.githubusercontent.com https://*.githubusercontent.com https://api.llm7.io https://g4f.space https://ai-gateway.kilo.ai https://api.kilo.ai",
   "object-src 'none'",
   "form-action 'none'",
   "base-uri 'none'",
@@ -132,7 +132,32 @@ function contentSecurityPolicy() {
   }
 }
 
+function serveAndCopyPromptMd() {
+  const promptPath = path.resolve(process.cwd(), 'PROMPT.md')
+  const outPath = path.resolve(process.cwd(), 'dist', 'PROMPT.md')
+
+  return {
+    name: 'mathi-ai-prompt-md',
+    configureServer(server) {
+      server.middlewares.use('/PROMPT.md', (req, res, next) => {
+        if (!fs.existsSync(promptPath)) {
+          next()
+          return
+        }
+        res.setHeader('Content-Type', 'text/markdown; charset=utf-8')
+        res.setHeader('Cache-Control', 'no-store')
+        fs.createReadStream(promptPath).pipe(res)
+      })
+    },
+    writeBundle() {
+      if (!fs.existsSync(promptPath)) return
+      fs.mkdirSync(path.dirname(outPath), { recursive: true })
+      fs.copyFileSync(promptPath, outPath)
+    },
+  }
+}
+
 export default defineConfig({
   base: './',
-  plugins: [react(), tailwindcss(), serveAndCopyFilesDir(), contentSecurityPolicy()],
+  plugins: [react(), tailwindcss(), serveAndCopyFilesDir(), serveAndCopyPromptMd(), contentSecurityPolicy()],
 })
