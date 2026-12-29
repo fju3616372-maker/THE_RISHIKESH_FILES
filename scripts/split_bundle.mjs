@@ -217,7 +217,7 @@ class DataUrlSink {
  * Streams a compiled bundle JSON file, extracting every embedded `data:` URL
  * to disk and invoking `onChat(chatObj)`, `onFeedItem(feedObj)`, `onLabel(str)`.
  */
-async function streamSplitBundle(inputPath, tmpDir, { onLabel, onChat, onFeedItem }) {
+async function streamSplitBundle(inputPath, tmpDir, { onLabel, onChat, onStagedMedia, onFeedItem }) {
   const sink = new DataUrlSink(tmpDir);
   const stream = fs.createReadStream(inputPath, { encoding: 'utf8', highWaterMark: 1024 * 1024 });
 
@@ -229,7 +229,7 @@ async function streamSplitBundle(inputPath, tmpDir, { onLabel, onChat, onFeedIte
   let rootKeyBuf = '';
   let rootValueIsLabel = false;
   let labelBuf = '';
-  let activeArray = null; // 'chats' | 'feedMedia' | null
+  let activeArray = null; // 'chats' | 'chatMedia' | 'feedMedia' | 'heavyMedia' | null
 
   // Per-item JSON capture inside `chats` or `feedMedia`
   let itemDepth = 0;
@@ -248,6 +248,8 @@ async function streamSplitBundle(inputPath, tmpDir, { onLabel, onChat, onFeedIte
     const obj = JSON.parse(raw);
     if (activeArray === 'chats') {
       onChat(obj, sink);
+    } else if (activeArray === 'chatMedia' || activeArray === 'heavyMedia') {
+      onStagedMedia(obj, sink);
     } else if (activeArray === 'feedMedia') {
       onFeedItem(obj, sink);
     }
@@ -447,7 +449,7 @@ async function streamSplitBundle(inputPath, tmpDir, { onLabel, onChat, onFeedIte
             rootValueIsLabel = true;
           }
         } else if (ch === '[' && rootDepth === 1 && awaitingRootValue) {
-          if (currentKey === 'chats' || currentKey === 'feedMedia') {
+          if (currentKey === 'chats' || currentKey === 'chatMedia' || currentKey === 'feedMedia' || currentKey === 'heavyMedia') {
             activeArray = currentKey;
             rootDepth = 2;
           } else {
@@ -516,6 +518,8 @@ function main() {
   const partFiles = [];
   const indexChats = [];
   const indexFeed = [];
+  const stagedChats = []; // [{ id, tmpPath }]
+  const stagedMediaByChatId = new Map(); // chatId -> Array<{ name, type?, url, lowUrl? }>
 
   function finalizeMediaToken(token, desiredRelPath, sink) {
     if (typeof token !== 'string' || !token.startsWith('__TRF_TMP_')) return null;
@@ -633,12 +637,45 @@ function main() {
         media: outMedia,
       };
 
-      const chatSize = Buffer.byteLength(JSON.stringify(chatOut), 'utf8');
-      if (partChats.length > 0 && partBytes + chatSize > args.maxBytes) {
-        flushPart();
+      const chatTmpPath = path.join(tmpDir, `_chat_${totalChats}.json`);
+      fs.writeFileSync(chatTmpPath, JSON.stringify(chatOut), 'utf8');
+      stagedChats.push({ id, tmpPath: chatTmpPath });
+    },
+    onStagedMedia: (entry, sink) => {
+      if (!entry || typeof entry !== 'object') return;
+      const targetChatId = typeof entry.chatId === 'string' ? entry.chatId : '';
+      if (!targetChatId) return;
+      const cleanName = normalizeRelPath(entry.name || `media_${mediaFilesWritten + 1}`);
+      const token = typeof entry.dataUrl === 'string' && entry.dataUrl.startsWith('__TRF_TMP_')
+        ? entry.dataUrl
+        : null;
+      let descriptor = null;
+      if (token) {
+        const saved = finalizeMediaToken(token, cleanName, sink);
+        if (saved) {
+          descriptor = {
+            name: cleanName,
+            type: entry.type || saved.mime,
+            url: saved.url,
+          };
+        }
+      } else if (entry.url || entry.path) {
+        descriptor = {
+          name: cleanName,
+          ...(entry.type ? { type: entry.type } : {}),
+          url: normalizeRelPath(entry.url || entry.path),
+          ...(entry.lowUrl ? { lowUrl: normalizeRelPath(entry.lowUrl) } : {}),
+        };
       }
-      partChats.push(chatOut);
-      partBytes += chatSize + 1;
+      if (!descriptor) return;
+      let list = stagedMediaByChatId.get(targetChatId);
+      if (!list) {
+        list = [];
+        stagedMediaByChatId.set(targetChatId, list);
+      }
+      if (!list.some((m) => m.name === descriptor.name)) {
+        list.push(descriptor);
+      }
     },
     onFeedItem: (rawItem, sink) => {
       if (!rawItem || typeof rawItem !== 'object') return;
@@ -669,6 +706,26 @@ function main() {
       });
     },
   }).then(() => {
+    // Reattach any v2 progressive media URLs to their matching chats before writing parts
+    for (const sc of stagedChats) {
+      const chatOut = JSON.parse(fs.readFileSync(sc.tmpPath, 'utf8'));
+      const staged = stagedMediaByChatId.get(sc.id) || [];
+      if (staged.length > 0) {
+        const seen = new Set(chatOut.media.map((m) => m.name));
+        for (const m of staged) {
+          if (!seen.has(m.name)) {
+            chatOut.media.push(m);
+            seen.add(m.name);
+          }
+        }
+      }
+      const chatSize = Buffer.byteLength(JSON.stringify(chatOut), 'utf8');
+      if (partChats.length > 0 && partBytes + chatSize > args.maxBytes) {
+        flushPart();
+      }
+      partChats.push(chatOut);
+      partBytes += chatSize + 1;
+    }
     flushPart();
 
     // Clean up empty temp directory

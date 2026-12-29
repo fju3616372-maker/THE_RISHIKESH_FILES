@@ -22,8 +22,13 @@ self.onmessage = async (e) => {
   try {
     const result = await parseImportBundle(files, {
       onProgress: (progress) => self.postMessage({ progress }),
+      onStage: (payload) => self.postMessage({ partial: true, ...payload }),
     });
-    self.postMessage(result);
+    if (result.progressive) {
+      self.postMessage({ done: true, ...result });
+    } else {
+      self.postMessage(result);
+    }
   } catch (err) {
     self.postMessage({ error: err.message || 'Failed to parse the file.' });
   }

@@ -41,6 +41,31 @@ import { normalizeMediaPath } from '../parsers/instagram.js';
 
 export const BUNDLE_FORMAT = 'the_rishikesh_files';
 export const BUNDLE_VERSION = 1;
+export const BUNDLE_VERSION_PROGRESSIVE = 2;
+export const BUNDLE_LAYOUT_PROGRESSIVE = 'progressive';
+
+const STICKER_PATH_RE = /sticker/i;
+const AUDIO_EXT_RE = /\.(mp3|m4a|ogg|oga|wav|aac|opus|weba)$/i;
+const VIDEO_EXT_RE = /\.(mp4|mov|webm|m4v|mkv)$/i;
+
+/**
+ * Classifies a chat attachment for systematic progressive export/loading order:
+ * stickers & audio -> images -> videos (lightest to heaviest).
+ */
+export function classifyMediaKind(name, mime = '', isSticker = false) {
+  if (isSticker || STICKER_PATH_RE.test(name || '')) return 'sticker';
+  const lowerMime = String(mime || '').toLowerCase();
+  if (lowerMime.startsWith('video/') || VIDEO_EXT_RE.test(name || '')) return 'video';
+  if (lowerMime.startsWith('audio/') || AUDIO_EXT_RE.test(name || '')) return 'audio';
+  return 'image';
+}
+
+export function mediaPriorityRank(kind) {
+  if (kind === 'sticker') return 0;
+  if (kind === 'audio') return 1;
+  if (kind === 'image') return 2;
+  return 3; // video
+}
 
 function isNormalizedChat(obj) {
   if (!obj || typeof obj !== 'object' || Array.isArray(obj)) return false;
@@ -105,6 +130,8 @@ export async function peekIsCompiledBundle(blob) {
     const trimmed = head.replace(/^\uFEFF/, '').trimStart();
     if (!trimmed.startsWith('{')) return false;
     if (/"format"\s*:\s*"the_rishikesh_files"/i.test(trimmed)) return true;
+    if (/"layout"\s*:\s*"progressive"/i.test(trimmed)) return true;
+    if (/"chatMedia"\s*:\s*\[/.test(trimmed) && /"chats"\s*:\s*\[/.test(trimmed)) return true;
     if (/"feedMedia"\s*:\s*\[/.test(trimmed) && /"chats"\s*:\s*\[/.test(trimmed)) return true;
     return false;
   } catch {
@@ -250,9 +277,47 @@ function normalizeCompiledChatObject(c) {
  * Parses a compiled THE_RISHIKESH_FILES bundle (or legacy chat array/object)
  * into `{ chats, feedMedia, label }`.
  */
+function normalizeStagedChatMediaEntry(entry) {
+  if (!entry || typeof entry !== 'object') return null;
+  if (typeof entry.chatId !== 'string' || !entry.chatId) return null;
+  if (typeof entry.name !== 'string' || !entry.name) return null;
+  const { blob: entryBlob, dataUrl, type: entryType } = entry;
+  const name = normalizeMediaPath(entry.name);
+  const mime = entryType || mimeFor(name);
+  let blob = null;
+  if (entryBlob instanceof Blob) {
+    blob = entryBlob;
+  } else if (typeof dataUrl === 'string') {
+    blob = dataUrlToBlob(dataUrl, mime);
+  }
+  if (!blob) return null;
+  return { chatId: entry.chatId, name, blob };
+}
+
+function attachStagedMedia(chats, stagedEntries) {
+  if (!Array.isArray(stagedEntries) || stagedEntries.length === 0) return;
+  const byId = new Map(chats.map((c) => [c.id, c]));
+  for (const raw of stagedEntries) {
+    const item = normalizeStagedChatMediaEntry(raw);
+    if (!item) continue;
+    const target = byId.get(item.chatId);
+    if (!target) continue;
+    target.media ||= [];
+    if (!target.media.some((m) => m.name === item.name)) {
+      target.media.push({ name: item.name, blob: item.blob });
+    }
+  }
+}
+
+/**
+ * Parses a compiled THE_RISHIKESH_FILES bundle (v1 embedded, v2 progressive
+ * chats-first, or legacy chat array/object) into `{ chats, feedMedia, label }`.
+ */
 export function parseCompiledBundle(data) {
   let rawChats = [];
   let rawFeed = [];
+  let rawChatMedia = [];
+  let rawHeavyMedia = [];
   let label = '';
 
   if (Array.isArray(data)) {
@@ -260,12 +325,16 @@ export function parseCompiledBundle(data) {
   } else if (data && typeof data === 'object' && (hasCompiledFormatTag(data) || Array.isArray(data.chats) || Array.isArray(data.feedMedia))) {
     rawChats = Array.isArray(data.chats) ? data.chats : [];
     rawFeed = Array.isArray(data.feedMedia) ? data.feedMedia : [];
+    rawChatMedia = Array.isArray(data.chatMedia) ? data.chatMedia : [];
+    rawHeavyMedia = Array.isArray(data.heavyMedia) ? data.heavyMedia : [];
     label = typeof data.label === 'string' ? data.label : '';
   } else if (data && isNormalizedChat(data)) {
     rawChats = [data];
   }
 
   const chats = rawChats.map(normalizeCompiledChatObject).filter(Boolean);
+  attachStagedMedia(chats, rawChatMedia);
+  attachStagedMedia(chats, rawHeavyMedia);
 
   return {
     label,
@@ -274,20 +343,27 @@ export function parseCompiledBundle(data) {
   };
 }
 
-const STREAM_PARSE_THRESHOLD_BYTES = 64 * 1024 * 1024;
+const STREAM_PARSE_THRESHOLD_BYTES = 8 * 1024 * 1024;
+const PROGRESSIVE_BATCH_ITEMS = 8;
+
+function yieldMacrotask() {
+  return new Promise((resolve) => {
+    setTimeout(resolve, 0);
+  });
+}
 
 /**
- * Streams a large compiled THE_RISHIKESH_FILES JSON Blob array-element by
- * array-element so 500MB+ single-file exports import completely without
- * hitting V8's maximum string length.
+ * Streams a compiled THE_RISHIKESH_FILES JSON Blob section-by-section so
+ * chats appear FIRST and media/feed/videos load systematically in small,
+ * crash-safe batches without hitting V8's string limit or freezing the UI.
  */
-async function streamCompiledBundleBlob(blob, onProgress) {
+async function streamCompiledBundleBlob(blob, onProgress, onStage) {
   const reader = blob.stream().getReader();
   const decoder = new TextDecoder();
   const totalBytes = blob.size || 0;
   let bytesRead = 0;
 
-  let section = null; // null | 'chats' | 'feedMedia'
+  let section = null; // null | 'chats' | 'chatMedia' | 'feedMedia' | 'heavyMedia'
   let inString = false;
   let escaped = false;
   let depth = 0;
@@ -299,15 +375,56 @@ async function streamCompiledBundleBlob(blob, onProgress) {
 
   const chats = [];
   const feedMedia = [];
+  const mediaByChatId = new Map();
+  let chatCount = 0;
+  let mediaCount = 0;
+  let feedCount = 0;
+  let chatsEmitted = false;
   let label = '';
+
+  let pendingChatMediaBatch = [];
+  let pendingHeavyMediaBatch = [];
+  let pendingFeedBatch = [];
+
+  const flushBatches = async (force = false) => {
+    if (onStage && pendingChatMediaBatch.length > 0 && (force || pendingChatMediaBatch.length >= PROGRESSIVE_BATCH_ITEMS)) {
+      const batch = pendingChatMediaBatch;
+      pendingChatMediaBatch = [];
+      onStage({ stage: 'chatMedia', items: batch, bytesRead, totalBytes });
+      await yieldMacrotask();
+    }
+    if (onStage && pendingFeedBatch.length > 0 && (force || pendingFeedBatch.length >= PROGRESSIVE_BATCH_ITEMS)) {
+      const batch = pendingFeedBatch;
+      pendingFeedBatch = [];
+      onStage({ stage: 'feedMedia', items: batch, feedTotalCount: feedCount, bytesRead, totalBytes });
+      await yieldMacrotask();
+    }
+    if (onStage && pendingHeavyMediaBatch.length > 0 && (force || pendingHeavyMediaBatch.length >= 2)) {
+      const batch = pendingHeavyMediaBatch;
+      pendingHeavyMediaBatch = [];
+      onStage({ stage: 'heavyMedia', items: batch, bytesRead, totalBytes });
+      await yieldMacrotask();
+    }
+  };
+
+  const emitChatsIfReady = () => {
+    if (!onStage || chatsEmitted || chats.length === 0) return;
+    chatsEmitted = true;
+    onStage({ stage: 'chats', chats: [...chats], label, bytesRead, totalBytes });
+  };
 
   const report = (force = false) => {
     const now = Date.now();
     if (!force && now - lastProgressAt < 120) return;
     lastProgressAt = now;
     const pct = totalBytes > 0 ? Math.min(99, Math.round((bytesRead / totalBytes) * 100)) : 0;
+    let stageLabel = 'Loading chats';
+    if (section === 'chatMedia') stageLabel = 'Loading photos & audio';
+    else if (section === 'feedMedia') stageLabel = 'Loading feed media';
+    else if (section === 'heavyMedia') stageLabel = 'Loading videos';
+    else if (chatsEmitted) stageLabel = 'Loading media';
     onProgress?.(
-      `Importing compiled bundle (${pct}%) · ${chats.length} chats · ${feedMedia.length} feed items…`,
+      `${stageLabel} (${pct}%) · ${chatCount} chats · ${mediaCount} media · ${feedCount} feed…`,
     );
   };
 
@@ -320,17 +437,51 @@ async function streamCompiledBundleBlob(blob, onProgress) {
     }
     if (section === 'chats') {
       const normalized = normalizeCompiledChatObject(parsed);
-      if (normalized) chats.push(normalized);
+      if (!normalized) return;
+      chatCount += 1;
+      chats.push(normalized);
+      mediaByChatId.set(normalized.id, normalized);
+    } else if (section === 'chatMedia' || section === 'heavyMedia') {
+      let item = null;
+      try {
+        item = normalizeStagedChatMediaEntry(parsed);
+      } catch {
+        return;
+      }
+      if (!item) return;
+      mediaCount += 1;
+      if (onStage) {
+        if (section === 'chatMedia') pendingChatMediaBatch.push(item);
+        else pendingHeavyMediaBatch.push(item);
+      } else {
+        const target = mediaByChatId.get(item.chatId);
+        if (target) {
+          target.media ||= [];
+          if (!target.media.some((m) => m.name === item.name)) {
+            target.media.push({ name: item.name, blob: item.blob });
+          }
+        }
+      }
     } else if (section === 'feedMedia') {
-      const [item] = normalizeCompiledFeed([parsed]);
-      if (item) feedMedia.push(item);
+      let item = null;
+      try {
+        [item] = normalizeCompiledFeed([parsed]);
+      } catch {
+        return;
+      }
+      if (!item) return;
+      feedCount += 1;
+      if (onStage) {
+        pendingFeedBatch.push(item);
+      } else {
+        feedMedia.push(item);
+      }
     }
   };
 
   const scanChunk = (chunk, isLast) => {
     const len = chunk.length;
     if (objStart === 0 && depth > 0) {
-      // Continuing an object across chunk boundary
       objStart = 0;
     } else {
       objStart = -1;
@@ -372,8 +523,16 @@ async function streamCompiledBundleBlob(blob, onProgress) {
             section = 'chats';
             arrayDepth = 1;
             keyWindow = '';
+          } else if (/"chatMedia"\s*:\s*\[$/.test(keyWindow)) {
+            section = 'chatMedia';
+            arrayDepth = 1;
+            keyWindow = '';
           } else if (/"feedMedia"\s*:\s*\[$/.test(keyWindow)) {
             section = 'feedMedia';
+            arrayDepth = 1;
+            keyWindow = '';
+          } else if (/"heavyMedia"\s*:\s*\[$/.test(keyWindow)) {
+            section = 'heavyMedia';
             arrayDepth = 1;
             keyWindow = '';
           }
@@ -389,8 +548,12 @@ async function streamCompiledBundleBlob(blob, onProgress) {
         } else if (ch === ']') {
           arrayDepth -= 1;
           if (arrayDepth === 0) {
+            const finishedSection = section;
             section = null;
             keyWindow = '';
+            if (finishedSection === 'chats') {
+              emitChatsIfReady();
+            }
           }
         }
         continue;
@@ -429,26 +592,55 @@ async function streamCompiledBundleBlob(blob, onProgress) {
       streamDone = true;
       const tail = decoder.decode();
       if (tail) scanChunk(tail, true);
+      emitChatsIfReady();
+      await flushBatches(true);
     } else {
       bytesRead += value.byteLength;
       const text = decoder.decode(value, { stream: true });
       scanChunk(text, false);
+      await flushBatches(false);
       report(false);
     }
   }
 
   report(true);
-  return { label, chats, feedMedia };
+  return {
+    label,
+    chats: onStage ? [] : chats,
+    feedMedia: onStage ? [] : feedMedia,
+    progressive: Boolean(onStage),
+    totalChats: chatCount,
+    totalMedia: mediaCount,
+    totalFeed: feedCount,
+  };
 }
 
 /**
- * Parses a compiled bundle from a Blob, automatically streaming files >= 64 MB
- * so huge single-file JSON backups import completely without running out of memory.
+ * Checks quickly whether a Blob is a v2 progressive (`layout: "progressive"`)
+ * bundle whose chats sit at the very top of the file.
  */
-export async function parseCompiledBundleFromBlob(blob, onProgress) {
+export async function peekIsProgressiveBundle(blob) {
+  if (!blob || typeof blob.slice !== 'function') return false;
+  try {
+    const head = await blob.slice(0, 4096).text();
+    const trimmed = head.replace(/^\uFEFF/, '').trimStart();
+    if (!trimmed.startsWith('{')) return false;
+    return /"layout"\s*:\s*"progressive"/i.test(trimmed);
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * Parses a compiled bundle from a Blob, automatically streaming progressive v2
+ * files or files >= 8 MB so chats load FIRST and heavy media loads systematically
+ * in crash-safe batches.
+ */
+export async function parseCompiledBundleFromBlob(blob, onProgress, onStage) {
   onProgress?.('Detected compiled THE_RISHIKESH_FILES bundle…');
-  if (blob.size >= STREAM_PARSE_THRESHOLD_BYTES && typeof blob.stream === 'function') {
-    return streamCompiledBundleBlob(blob, onProgress);
+  const progressiveHint = onStage ? await peekIsProgressiveBundle(blob) : false;
+  if ((progressiveHint || blob.size >= STREAM_PARSE_THRESHOLD_BYTES) && typeof blob.stream === 'function') {
+    return streamCompiledBundleBlob(blob, onProgress, progressiveHint || blob.size >= STREAM_PARSE_THRESHOLD_BYTES ? onStage : undefined);
   }
   const text = (await blob.text()).replace(/^\uFEFF/, '');
   const data = JSON.parse(text);
@@ -667,6 +859,91 @@ export async function serializeChatChunk(chat, options, { onMediaProgress, shoul
     messages,
     media: outMedia,
   });
+}
+
+/**
+ * Filters a chat's messages according to export options and returns both the
+ * filtered messages and the set of referenced normalized media URIs (plus a
+ * lookup of URIs that belong to stickers so they load before heavy files).
+ */
+export function filterChatMessagesForExport(messages = [], options = {}) {
+  const {
+    includePhotos = true,
+    includeVideos = true,
+    includeAudio = true,
+    includeStickers = true,
+    includeReactions = true,
+    includeShares = true,
+  } = options;
+
+  const stickerUris = new Set();
+  const filtered = messages.map((m) => {
+    const nextSticker = includeStickers ? (m.sticker || null) : null;
+    if (nextSticker?.uri) stickerUris.add(normalizeMediaPath(nextSticker.uri));
+    return {
+      sender: m.sender,
+      timestamp: m.timestamp,
+      content: m.content,
+      type: m.type,
+      ...(m.reaction ? { reaction: m.reaction } : {}),
+      reactions: includeReactions ? (m.reactions || []) : [],
+      photos: includePhotos ? (m.photos || []) : [],
+      videos: includeVideos ? (m.videos || []) : [],
+      audioFiles: includeAudio ? (m.audioFiles || []) : [],
+      share: includeShares ? (m.share || null) : null,
+      sticker: nextSticker,
+      ...(m.repliedTo ? { repliedTo: m.repliedTo } : {}),
+      ...(m.isUnsent ? { isUnsent: true } : {}),
+      ...(m.isCall ? { isCall: true } : {}),
+      ...(Number.isFinite(m.callDuration) ? { callDuration: m.callDuration } : {}),
+    };
+  });
+
+  return { messages: filtered, allowedUris: collectAllowedMediaNames(filtered), stickerUris };
+}
+
+/**
+ * Serializes a text-only chat chunk (empty `media: []`) for Stage 1 of the
+ * v2 progressive JSON format so all chats appear instantaneously on import.
+ */
+export function serializeChatTextOnlyChunk(chat, options = {}) {
+  const { messages, allowedUris, stickerUris } = filterChatMessagesForExport(chat.messages || [], options);
+  const chunk = JSON.stringify({
+    id: chat.id,
+    title: chat.title,
+    platform: chat.platform,
+    participants: chat.participants,
+    you: chat.you,
+    youConfident: chat.youConfident,
+    messages,
+    media: [],
+  });
+  return { chunk, allowedUris, stickerUris };
+}
+
+/**
+ * Serializes one individual chat media entry (with `chatId`) so progressive
+ * exports stream stickers -> audio -> photos -> videos smallest-first.
+ */
+export async function serializeChatMediaItemChunk(chatIdValue, name, blob, { embedMedia = true, kind, size } = {}) {
+  const normName = normalizeMediaPath(name);
+  const type = blob?.type || mimeFor(normName);
+  const resolvedKind = kind || classifyMediaKind(normName, type);
+  const base = {
+    chatId: chatIdValue,
+    name: normName,
+    type,
+    kind: resolvedKind,
+    size: Number.isFinite(size) ? size : (blob?.size || 0),
+  };
+
+  if (embedMedia && blob instanceof Blob) {
+    return JSON.stringify({
+      ...base,
+      dataUrl: await blobToDataUrl(blob),
+    });
+  }
+  return JSON.stringify(base);
 }
 
 /**

@@ -371,11 +371,12 @@ function registerChatMediaPaths(chats, set) {
  * @param {(status: string) => void} [opts.onProgress]
  * @returns {Promise<{ chats: object[], feedMedia: object[], feedTotalCount: number }>}
  */
-export async function parseImportBundle(files, { onProgress } = {}) {
+export async function parseImportBundle(files, { onProgress, onStage } = {}) {
   const instagram = [];
   const chats = [];
   const feedMedia = [];
   let feedTotalCount = 0;
+  let sawProgressive = false;
   const looseMediaEntries = [];
   const usedChatMediaNames = new Set();
   const titleMap = new Map();
@@ -416,9 +417,14 @@ export async function parseImportBundle(files, { onProgress } = {}) {
       const looksCompiledByName = /the_rishikesh_files/i.test(file.name);
       if (!file.text && file.blob && (looksCompiledByName || await peekIsCompiledBundle(file.blob))) {
         try {
-          const bundle = await parseCompiledBundleFromBlob(file.blob, onProgress);
+          const bundle = await parseCompiledBundleFromBlob(file.blob, onProgress, onStage);
           if (bundle) {
             sawCompiled = true;
+            if (bundle.progressive) {
+              sawProgressive = true;
+              feedTotalCount += bundle.totalFeed || 0;
+              continue;
+            }
             chats.push(...bundle.chats);
             feedMedia.push(...bundle.feedMedia);
             feedTotalCount += bundle.feedMedia.length;
@@ -526,6 +532,15 @@ export async function parseImportBundle(files, { onProgress } = {}) {
     feedTotalCount += looseFeed.totalCount;
   }
 
+  if (sawProgressive && chats.length === 0 && feedMedia.length === 0) {
+    return {
+      chats: [],
+      feedMedia: [],
+      feedTotalCount,
+      progressive: true,
+    };
+  }
+
   const nonEmpty = chats.filter((c) => c.messages.length > 0);
   if (nonEmpty.length === 0 && feedMedia.length === 0) {
     throw new Error('No messages found in the selected Instagram export.');
@@ -540,6 +555,7 @@ export async function parseImportBundle(files, { onProgress } = {}) {
     chats: nonEmpty,
     feedMedia,
     feedTotalCount,
+    ...(sawProgressive ? { progressive: true } : {}),
   };
 }
 

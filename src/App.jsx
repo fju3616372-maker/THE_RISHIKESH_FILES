@@ -50,11 +50,11 @@ function writeInstaUiPref(on) {
   }
 }
 
-function memoryMediaSource(media = []) {
+function memoryMediaSource(media = [], extraMap = null) {
   const map = new Map((media || []).map((m) => [m.name, m.blob]));
   return {
-    has: (name) => map.has(name),
-    get: (name) => Promise.resolve(map.get(name) ?? null),
+    has: (name) => map.has(name) || Boolean(extraMap?.has(name)),
+    get: (name) => Promise.resolve(map.get(name) ?? extraMap?.get(name) ?? null),
   };
 }
 
@@ -181,13 +181,15 @@ export default function App() {
   const [storage, setStorage] = useState(null);
   const [error, setError] = useState(null);
   const [notice, setNotice] = useState(null);
-  const [busy, setBusy] = useState(null); // progress label while parsing/saving
+  const [busy, setBusy] = useState(null); // blocking progress label
+  const [bgProgress, setBgProgress] = useState(null); // non-blocking progressive media load label
   const [showTimestamps, setShowTimestamps] = useState(false);
   const [invertedView, setInvertedView] = useState(false);
   const [searchOpen, setSearchOpen] = useState(false);
   const [instaUiMode, setInstaUiMode] = useState(readInstaUiPref);
   const [exportModalOpen, setExportModalOpen] = useState(false);
   const workerRef = useRef(null);
+  const sessionMediaRef = useRef(new Map()); // chatId -> Map<name, Blob> for progressive imports
   const { supported: fsSupported, isFullscreen, toggleFullscreen } = useFullscreen();
 
   const setInstaUi = useCallback((on) => {
@@ -234,7 +236,13 @@ export default function App() {
   }, []);
 
   const openInMemory = useCallback((chat, saved) => {
-    setActive({ meta: chatMeta(chat), messages: chat.messages, media: memoryMediaSource(chat.media), saved });
+    const extraMap = sessionMediaRef.current.get(chat.id) || null;
+    setActive({
+      meta: chatMeta(chat),
+      messages: chat.messages,
+      media: memoryMediaSource(chat.media, extraMap),
+      saved,
+    });
   }, []);
 
   const keepInSession = useCallback((chats) => {
@@ -367,24 +375,84 @@ export default function App() {
     setNotice(null);
     setReimport(null);
     setBusy('Reading and parsing…');
+    setBgProgress(null);
 
     workerRef.current?.terminate();
     const worker = new ParseWorker();
     workerRef.current = worker;
+    let sawChatsStage = false;
+    const importedChatsById = new Map();
 
     worker.onmessage = (evt) => {
-      const { progress, chats, feedMedia: nextFeed, feedTotalCount: nextFeedTotal, error: parseError } = evt.data;
+      const {
+        partial,
+        stage,
+        done,
+        progress,
+        chats,
+        items,
+        feedMedia: nextFeed,
+        feedTotalCount: nextFeedTotal,
+        error: parseError,
+      } = evt.data;
+
       if (progress) {
-        setBusy(progress);
+        if (sawChatsStage) setBgProgress(progress);
+        else setBusy(progress);
         return;
       }
+
+      if (partial) {
+        if (stage === 'chats' && Array.isArray(chats) && chats.length > 0) {
+          sawChatsStage = true;
+          for (const c of chats) importedChatsById.set(c.id, c);
+          setBusy(null);
+          setBgProgress('Chats ready! Loading media in background…');
+          keepInSession(chats);
+          if (chats.length > 1) {
+            setNotice(`Opened ${chats.length} chats right away. Photos, audio & videos are loading systematically in the background.`);
+          }
+        } else if ((stage === 'chatMedia' || stage === 'heavyMedia') && Array.isArray(items) && items.length > 0) {
+          const touchedIds = new Set();
+          for (const item of items) {
+            if (!item?.chatId || !item?.name || !item?.blob) continue;
+            let chatMap = sessionMediaRef.current.get(item.chatId);
+            if (!chatMap) {
+              chatMap = new Map();
+              sessionMediaRef.current.set(item.chatId, chatMap);
+            }
+            chatMap.set(item.name, item.blob);
+            touchedIds.add(item.chatId);
+          }
+          if (touchedIds.size > 0) {
+            setActive((prev) => {
+              if (!prev || prev.saved || prev.remote || !touchedIds.has(prev.meta.id)) return prev;
+              const extraMap = sessionMediaRef.current.get(prev.meta.id);
+              const fresh = importedChatsById.get(prev.meta.id);
+              return { ...prev, media: memoryMediaSource(fresh?.media || [], extraMap) };
+            });
+          }
+        } else if (stage === 'feedMedia' && Array.isArray(nextFeed || items) && (items || nextFeed).length > 0) {
+          const batch = items || nextFeed;
+          setFeedMedia((prev) => [...prev, ...batch]);
+          if (nextFeedTotal) setFeedTotalCount(nextFeedTotal);
+        }
+        return;
+      }
+
       worker.terminate();
       workerRef.current = null;
 
       if (parseError) {
         setError(parseError);
         setBusy(null);
+        setBgProgress(null);
+      } else if (done) {
+        setBusy(null);
+        setBgProgress(null);
+        setNotice('All chats and media finished loading.');
       } else {
+        setBgProgress(null);
         handleParsed(chats, nextFeed || [], nextFeedTotal || 0);
       }
     };
@@ -392,6 +460,7 @@ export default function App() {
     worker.onerror = () => {
       setError('An unexpected error occurred during parsing.');
       setBusy(null);
+      setBgProgress(null);
       worker.terminate();
       workerRef.current = null;
     };
@@ -403,7 +472,7 @@ export default function App() {
         blob: file,
       })),
     });
-  }, [handleParsed]);
+  }, [handleParsed, keepInSession]);
 
   const handleVaultSubmit = useCallback(async (passphrase) => {
     try {
@@ -440,6 +509,9 @@ export default function App() {
   }, [refreshLibrary]);
 
   const handleLogout = useCallback(() => {
+    workerRef.current?.terminate();
+    workerRef.current = null;
+    sessionMediaRef.current.clear();
     if (vault?.unlocked) {
       lock();
     }
@@ -454,6 +526,7 @@ export default function App() {
     setError(null);
     setNotice(null);
     setBusy(null);
+    setBgProgress(null);
     setInstaUi(false);
     refreshLibrary();
   }, [vault, setInstaUi, refreshLibrary]);
@@ -511,6 +584,7 @@ export default function App() {
   }, [sessionChats, splitChats, openInMemory, refreshLibrary]);
 
   const handleDelete = useCallback(async (id) => {
+    sessionMediaRef.current.delete(id);
     if (sessionChats.some((c) => c.id === id)) {
       setSessionChats((prev) => prev.filter((c) => c.id !== id));
       return;
@@ -524,6 +598,10 @@ export default function App() {
   }, [sessionChats, splitChats, refreshLibrary]);
 
   const handleClearAll = useCallback(async () => {
+    workerRef.current?.terminate();
+    workerRef.current = null;
+    sessionMediaRef.current.clear();
+    setBgProgress(null);
     setSessionChats([]);
     setSplitChats([]);
     setFeedMedia([]);
@@ -594,22 +672,33 @@ export default function App() {
   // live progress and never freeze the UI before encoding begins.
   const loadSingleChatForExport = useCallback(async (id, { embedMedia = true, onMediaRead, shouldStop } = {}) => {
     const session = sessionChats.find((c) => c.id === id);
-    if (session) return session;
+    if (session) {
+      const extraMap = sessionMediaRef.current.get(id);
+      if (extraMap && extraMap.size > 0) {
+        const merged = new Map((session.media || []).map((m) => [m.name, m.blob]));
+        for (const [k, v] of extraMap.entries()) {
+          if (!merged.has(k)) merged.set(k, v);
+        }
+        const media = [...merged.entries()].map(([name, blob]) => ({ name, blob }));
+        return { ...session, media, mediaNames: [...merged.keys()] };
+      }
+      return { ...session, mediaNames: (session.media || []).map((m) => m.name) };
+    }
 
     const remoteEntry = splitChats.find((c) => c.id === id);
     if (remoteEntry) {
       const loadedRemote = await loadSplitChat(remoteEntry);
-      return { ...loadedRemote.meta, messages: loadedRemote.messages, media: [] };
+      return { ...loadedRemote.meta, messages: loadedRemote.messages, media: [], mediaNames: [] };
     }
 
     const loaded = await loadChat(id);
     if (!loaded) return null;
+    const mediaNames = [...loaded.mediaNames];
     const media = [];
-    if (embedMedia && loaded.mediaNames.size > 0) {
-      const names = [...loaded.mediaNames];
-      for (const [idx, name] of names.entries()) {
+    if (embedMedia && mediaNames.length > 0) {
+      for (const [idx, name] of mediaNames.entries()) {
         if (shouldStop?.()) return null;
-        onMediaRead?.(idx + 1, names.length);
+        onMediaRead?.(idx + 1, mediaNames.length);
         const blob = await getMediaBlob(id, name);
         if (blob) media.push({ name, blob });
         if (idx % 5 === 4) {
@@ -619,14 +708,41 @@ export default function App() {
         }
       }
     }
-    return { ...loaded.meta, messages: loaded.messages, media };
+    return { ...loaded.meta, messages: loaded.messages, media, mediaNames };
   }, [sessionChats, splitChats]);
+
+  // Reads a single media blob on demand during progressive export so peak RAM
+  // stays tiny even for 500MB+ backups.
+  const loadSingleMediaBlob = useCallback(async (chatId, name) => {
+    const staged = sessionMediaRef.current.get(chatId)?.get(name);
+    if (staged) return staged;
+    const session = sessionChats.find((c) => c.id === chatId);
+    const inMem = session?.media?.find((m) => m.name === name)?.blob;
+    if (inMem) return inMem;
+    try {
+      return await getMediaBlob(chatId, name);
+    } catch {
+      return null;
+    }
+  }, [sessionChats]);
+
+  const bgProgressBanner = bgProgress && (
+    <div
+      className="fixed bottom-16 left-1/2 z-40 flex max-w-[92vw] -translate-x-1/2 items-center gap-2 rounded-full border border-accent/40 bg-ig-surface-elevated/95 px-4 py-2 text-xs font-medium text-ig-text-primary shadow-xl backdrop-blur-md md:bottom-4"
+      role="status"
+      aria-live="polite"
+    >
+      <span className="h-2 w-2 shrink-0 animate-pulse rounded-full bg-accent" aria-hidden="true" />
+      <span className="truncate">{bgProgress}</span>
+    </div>
+  );
 
   const exportModal = exportModalOpen && (
     <ExportJsonModal
       chats={libraryChats}
       feedMedia={feedMedia}
       onLoadChatById={loadSingleChatForExport}
+      onLoadMediaBlob={loadSingleMediaBlob}
       onClose={() => setExportModalOpen(false)}
     />
   );
@@ -657,6 +773,7 @@ export default function App() {
           busy={busy}
           error={error}
         />
+        {bgProgressBanner}
         {exportModal}
       </>
     );
@@ -740,6 +857,7 @@ export default function App() {
             onExportJson={libraryChats.length > 0 || feedMedia.length > 0 ? () => setExportModalOpen(true) : null}
           />
         </DropZone>
+        {bgProgressBanner}
         {exportModal}
       </div>
     );
@@ -763,6 +881,7 @@ export default function App() {
         onSwitchToInstaUi={() => setInstaUi(true)}
         onExportJson={() => setExportModalOpen(true)}
       />
+      {bgProgressBanner}
       {exportModal}
     </>
   );
