@@ -12,6 +12,7 @@ import {
   Pause,
   Play,
 } from 'lucide-react';
+import { useNetworkQuality, mediaUrlForQuality } from '../utils/networkQuality.js';
 
 const REACTIONS_KEY = 'rishikesh_files_feed_interactions';
 const STORY_DURATION_MS = 5000;
@@ -72,8 +73,9 @@ function fileLabel(path) {
   return leaf.replace(/\.[^.]+$/, '').replace(/[_-]+/g, ' ').trim() || 'Media';
 }
 
-function MediaUrl({ blob, children }) {
+function MediaUrl({ blob, url, lowUrl, quality = 'high', children }) {
   const [entry, setEntry] = useState(null);
+  const directUrl = !blob ? mediaUrlForQuality({ url, lowUrl }, quality) : null;
 
   useEffect(() => {
     if (!blob) return undefined;
@@ -88,6 +90,7 @@ function MediaUrl({ blob, children }) {
     };
   }, [blob]);
 
+  if (directUrl) return children(directUrl);
   return children(blob && entry?.blob === blob ? entry.url : null);
 }
 
@@ -106,6 +109,7 @@ function StoryViewer({
   const [burstKey, setBurstKey] = useState(0);
   const touchStartX = useRef(null);
   const lastTapRef = useRef(0);
+  const quality = useNetworkQuality();
 
   const current = stories[index];
   const state = current ? (interactions[current.name] || {}) : {};
@@ -251,7 +255,7 @@ function StoryViewer({
 
         {/* Media + tap zones */}
         <div className="relative flex flex-1 items-center justify-center bg-black">
-          <MediaUrl blob={current.blob}>
+          <MediaUrl blob={current.blob} url={current.url} lowUrl={current.lowUrl} quality={quality}>
             {(url) => {
               if (!url) return null;
               if (current.kind === 'video') {
@@ -262,6 +266,7 @@ function StoryViewer({
                     controls
                     autoPlay
                     playsInline
+                    preload={quality === 'low' ? 'none' : 'metadata'}
                     onEnded={goNext}
                     className="max-h-full max-w-full object-contain"
                   />
@@ -272,6 +277,7 @@ function StoryViewer({
                   key={current.id}
                   src={url}
                   alt={fileLabel(current.name)}
+                  decoding="async"
                   className="max-h-full max-w-full select-none object-contain"
                 />
               );
@@ -375,7 +381,7 @@ function StoryViewer({
   );
 }
 
-function FeedCard({ item, state, onToggleLike, onToggleSave, onSetReaction, onNext }) {
+function FeedCard({ item, state, quality, onToggleLike, onToggleSave, onSetReaction, onNext }) {
   const [burstKey, setBurstKey] = useState(0);
   const lastTapRef = useRef(0);
 
@@ -414,7 +420,7 @@ function FeedCard({ item, state, onToggleLike, onToggleSave, onSetReaction, onNe
       </header>
 
       <div className="relative bg-black" onClick={item.kind === 'image' ? handleTap : undefined}>
-        <MediaUrl blob={item.blob}>
+        <MediaUrl blob={item.blob} url={item.url} lowUrl={item.lowUrl} quality={quality}>
           {(url) => {
             if (!url) {
               return <div className="flex aspect-square items-center justify-center text-ig-text-tertiary">Loading…</div>;
@@ -424,7 +430,7 @@ function FeedCard({ item, state, onToggleLike, onToggleSave, onSetReaction, onNe
                 <video
                   src={url}
                   controls
-                  preload="metadata"
+                  preload={quality === 'low' ? 'none' : 'metadata'}
                   playsInline
                   className="gpu-layer block max-h-[640px] w-full bg-black object-contain"
                 />
@@ -435,6 +441,8 @@ function FeedCard({ item, state, onToggleLike, onToggleSave, onSetReaction, onNe
                 src={url}
                 alt={fileLabel(item.name)}
                 loading="lazy"
+                decoding="async"
+                fetchPriority={quality === 'low' ? 'low' : 'auto'}
                 className="gpu-layer block max-h-[640px] w-full select-none object-contain"
               />
             );
@@ -513,6 +521,7 @@ export default function InstaFeed({ feedMedia, feedTotalCount, mode = 'home', on
   const [filter, setFilter] = useState('all'); // 'all' | 'liked' | 'saved'
   const [interactions, setInteractions] = useState(readInteractions);
   const cardRefs = useRef(new Map());
+  const quality = useNetworkQuality();
 
   const updateInteraction = useCallback((key, patchFn) => {
     setInteractions((prev) => {
@@ -634,13 +643,13 @@ export default function InstaFeed({ feedMedia, feedTotalCount, mode = 'home', on
                 >
                   <div className="relative h-[72px] w-[72px] rounded-full ig-gradient p-[2.5px]">
                     <div className="h-full w-full overflow-hidden rounded-full border-2 border-ig-bg bg-ig-surface">
-                      <MediaUrl blob={item.blob}>
+                      <MediaUrl blob={item.blob} url={item.url} lowUrl={item.lowUrl} quality={quality}>
                         {(url) => {
                           if (!url) return null;
                           if (item.kind === 'video') {
-                            return <video src={url} muted playsInline className="h-full w-full object-cover" />;
+                            return <video src={url} muted playsInline preload="none" className="h-full w-full object-cover" />;
                           }
-                          return <img src={url} alt={fileLabel(item.name)} loading="lazy" className="h-full w-full object-cover" />;
+                          return <img src={url} alt={fileLabel(item.name)} loading="lazy" decoding="async" className="h-full w-full object-cover" />;
                         }}
                       </MediaUrl>
                     </div>
@@ -698,6 +707,7 @@ export default function InstaFeed({ feedMedia, feedTotalCount, mode = 'home', on
                 <FeedCard
                   item={item}
                   state={interactions[item.name] || {}}
+                  quality={quality}
                   onToggleLike={toggleLike}
                   onToggleSave={toggleSave}
                   onSetReaction={setReaction}

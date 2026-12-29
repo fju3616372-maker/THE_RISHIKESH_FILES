@@ -1,10 +1,12 @@
 import react from '@vitejs/plugin-react'
 import tailwindcss from '@tailwindcss/vite'
+import fs from 'node:fs'
+import path from 'node:path'
 import { defineConfig } from 'vite'
 
-// Strict Content-Security-Policy for production builds. `connect-src 'none'`
-// means the app cannot make any network request (fetch, XHR, WebSocket,
-// beacon), which enforces that chat data is never sent anywhere.
+// Strict Content-Security-Policy for production builds. `connect-src 'self'`
+// blocks all third-party requests while allowing same-origin lazy loading of
+// split chat chunks (`./FILES/1_part*.json`) and media files (`./FILES/1/...`).
 // Only applied on build: the dev server needs a websocket for HMR.
 const CSP = [
   "default-src 'self'",
@@ -15,7 +17,7 @@ const CSP = [
   "img-src 'self' blob: data:",
   "media-src 'self' blob:",
   "font-src 'self' data:",
-  "connect-src 'none'",
+  "connect-src 'self'",
   "object-src 'none'",
   "form-action 'none'",
   "base-uri 'none'",
@@ -36,6 +38,80 @@ const HEADERS = `/*
 /assets/*
   Cache-Control: public, max-age=31536000, immutable
 `
+
+const MIME_MAP = {
+  '.json': 'application/json; charset=utf-8',
+  '.jpg': 'image/jpeg',
+  '.jpeg': 'image/jpeg',
+  '.png': 'image/png',
+  '.webp': 'image/webp',
+  '.gif': 'image/gif',
+  '.svg': 'image/svg+xml',
+  '.mp4': 'video/mp4',
+  '.mov': 'video/quicktime',
+  '.webm': 'video/webm',
+  '.m4v': 'video/mp4',
+  '.mp3': 'audio/mpeg',
+  '.m4a': 'audio/mp4',
+  '.aac': 'audio/aac',
+  '.ogg': 'audio/ogg',
+  '.wav': 'audio/wav',
+}
+
+function serveAndCopyFilesDir() {
+  const filesRoot = path.resolve(process.cwd(), 'FILES')
+  const outRoot = path.resolve(process.cwd(), 'dist', 'FILES')
+
+  return {
+    name: 'rishikesh-files-static',
+    configureServer(server) {
+      server.middlewares.use('/FILES', (req, res, next) => {
+        const cleanUrl = decodeURIComponent((req.url || '/').split('?')[0])
+        const target = path.resolve(filesRoot, `.${cleanUrl}`)
+        if (!target.startsWith(`${filesRoot}${path.sep}`)) {
+          res.statusCode = 403
+          res.end('Forbidden')
+          return
+        }
+        if (!fs.existsSync(target) || fs.statSync(target).isDirectory()) {
+          next()
+          return
+        }
+        const stat = fs.statSync(target)
+        const ext = path.extname(target).toLowerCase()
+        res.setHeader('Content-Type', MIME_MAP[ext] || 'application/octet-stream')
+        res.setHeader('Accept-Ranges', 'bytes')
+
+        const range = req.headers.range
+        if (range) {
+          const match = /bytes=(\d*)-(\d*)/.exec(range)
+          if (match) {
+            const start = match[1] ? Number.parseInt(match[1], 10) : 0
+            const end = match[2] ? Number.parseInt(match[2], 10) : stat.size - 1
+            if (start >= stat.size || end >= stat.size || start > end) {
+              res.statusCode = 416
+              res.setHeader('Content-Range', `bytes */${stat.size}`)
+              res.end()
+              return
+            }
+            res.statusCode = 206
+            res.setHeader('Content-Range', `bytes ${start}-${end}/${stat.size}`)
+            res.setHeader('Content-Length', end - start + 1)
+            fs.createReadStream(target, { start, end }).pipe(res)
+            return
+          }
+        }
+
+        res.setHeader('Content-Length', stat.size)
+        fs.createReadStream(target).pipe(res)
+      })
+    },
+    writeBundle() {
+      if (!fs.existsSync(filesRoot)) return
+      fs.cpSync(filesRoot, outRoot, { recursive: true })
+    },
+  }
+}
 
 function contentSecurityPolicy() {
   return {
@@ -58,5 +134,5 @@ function contentSecurityPolicy() {
 
 export default defineConfig({
   base: './',
-  plugins: [react(), tailwindcss(), contentSecurityPolicy()],
+  plugins: [react(), tailwindcss(), serveAndCopyFilesDir(), contentSecurityPolicy()],
 })

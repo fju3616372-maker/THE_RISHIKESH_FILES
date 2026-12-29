@@ -50,3 +50,12 @@ export function findOwnerProfileBlob(feedMedia) {
   const found = feedMedia.find((item) => item.category === 'profile' && item.kind === 'image' && item.blob);
   return found?.blob ?? null;
 }
+
+/**
+ * Finds the account owner's direct profile photo URL for split bundles.
+ */
+export function findOwnerProfileUrl(feedMedia) {
+  if (!Array.isArray(feedMedia)) return null;
+  const found = feedMedia.find((item) => item.category === 'profile' && item.kind === 'image' && item.url);
+  return found?.url ?? null;
+}

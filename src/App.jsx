@@ -10,7 +10,8 @@ import InstaWebLayout from './components/InstaWebLayout.jsx';
 import ExportJsonModal from './components/ExportJsonModal.jsx';
 import ParseWorker from './workers/parseWorker.js?worker&inline';
 import { findSavedMatch, copyId, copyTitle } from './utils/library.js';
-import { loadCompiledExamples } from './data/loadExamples.js';
+import { loadCompiledExamples, loadSplitIndex } from './data/loadExamples.js';
+import { loadSplitChat } from './data/splitBundle.js';
 import { useFullscreen } from './hooks/useFullscreen.js';
 import {
   getVaultStatus,
@@ -134,7 +135,9 @@ function ExamplesPicker({ examples, onImportExample }) {
                 <div className="min-w-0 flex-1">
                   <p className="truncate text-sm font-medium text-ig-text-primary">{ex.label}</p>
                   <p className="truncate text-[11px] text-ig-text-tertiary">
-                    FILES/{ex.fileName} · {ex.chatCount} {ex.chatCount === 1 ? 'chat' : 'chats'} · {ex.messageCount.toLocaleString()} messages
+                    {ex.isSplit
+                      ? `FILES/index.json · ${ex.chatCount} ${ex.chatCount === 1 ? 'chat' : 'chats'} (lazy chunks)`
+                      : `FILES/${ex.fileName} · ${ex.chatCount} ${ex.chatCount === 1 ? 'chat' : 'chats'} · ${ex.messageCount.toLocaleString()} messages`}
                     {ex.feedCount > 0 ? ` · ${ex.feedCount} feed items` : ''}
                   </p>
                 </div>
@@ -148,13 +151,31 @@ function ExamplesPicker({ examples, onImportExample }) {
 }
 
 export default function App() {
-  const examples = useMemo(() => loadCompiledExamples(), []);
-  const [active, setActive] = useState(null); // { meta, messages, media, saved }
+  const splitIndex = useMemo(() => loadSplitIndex(), []);
+  const compiledExamples = useMemo(() => loadCompiledExamples(), []);
+  const examples = useMemo(() => {
+    if (!splitIndex) return compiledExamples;
+    return [
+      {
+        id: 'example-split-index',
+        fileName: 'index.json',
+        label: splitIndex.label,
+        isSplit: true,
+        chatCount: splitIndex.chats.length,
+        messageCount: splitIndex.chats.reduce((sum, c) => sum + (c.messageCount || 0), 0),
+        feedCount: splitIndex.feedMedia.length,
+        splitData: splitIndex,
+      },
+      ...compiledExamples,
+    ];
+  }, [splitIndex, compiledExamples]);
+  const [active, setActive] = useState(null); // { meta, messages, media, saved, remote }
   const [vault, setVault] = useState(null); // { exists, unlocked, legacyChats } | { unavailable: true }
   const [library, setLibrary] = useState([]); // saved chat metadata (when unlocked)
   const [sessionChats, setSessionChats] = useState([]); // unsaved, this tab only
-  const [feedMedia, setFeedMedia] = useState([]); // non-chat images/videos from zip or bundle
-  const [feedTotalCount, setFeedTotalCount] = useState(0);
+  const [splitChats, setSplitChats] = useState(() => splitIndex?.chats || []);
+  const [feedMedia, setFeedMedia] = useState(() => splitIndex?.feedMedia || []); // non-chat images/videos from zip or bundle
+  const [feedTotalCount, setFeedTotalCount] = useState(() => splitIndex?.feedMedia.length || 0);
   const [pendingChats, setPendingChats] = useState(null); // parsed, waiting for passphrase
   const [reimport, setReimport] = useState(null); // { key, items: [{ chat, match }], saved }
   const [storage, setStorage] = useState(null);
@@ -323,6 +344,15 @@ export default function App() {
     setError(null);
     setNotice(null);
     setReimport(null);
+    if (example.isSplit && example.splitData) {
+      setSplitChats(example.splitData.chats);
+      if (example.splitData.feedMedia.length > 0) {
+        setFeedMedia(example.splitData.feedMedia);
+        setFeedTotalCount(example.splitData.feedMedia.length);
+      }
+      setNotice(`Loaded ${example.splitData.chats.length} ${example.splitData.chats.length === 1 ? 'chat' : 'chats'} from FILES/index.json. Select any chat to stream it.`);
+      return;
+    }
     const chatsCopy = example.chats.map((c) => ({ ...c }));
     if (example.feedMedia.length > 0) {
       setFeedMedia(example.feedMedia);
@@ -415,6 +445,7 @@ export default function App() {
     }
     setLibrary([]);
     setSessionChats([]);
+    setSplitChats([]);
     setFeedMedia([]);
     setFeedTotalCount(0);
     setPendingChats(null);
@@ -422,6 +453,7 @@ export default function App() {
     setActive(null);
     setError(null);
     setNotice(null);
+    setBusy(null);
     setInstaUi(false);
     refreshLibrary();
   }, [vault, setInstaUi, refreshLibrary]);
@@ -446,6 +478,20 @@ export default function App() {
       return;
     }
 
+    const remoteEntry = splitChats.find((c) => c.id === id);
+    if (remoteEntry) {
+      setBusy(`Loading ${remoteEntry.title}…`);
+      try {
+        const loaded = await loadSplitChat(remoteEntry);
+        setActive(loaded);
+      } catch (err) {
+        setError(err?.message || `Failed to load ${remoteEntry.file}.`);
+      } finally {
+        setBusy(null);
+      }
+      return;
+    }
+
     try {
       const loaded = await loadChat(id);
       if (!loaded) {
@@ -462,19 +508,24 @@ export default function App() {
     } catch {
       setError('Failed to open the saved chat.');
     }
-  }, [sessionChats, openInMemory, refreshLibrary]);
+  }, [sessionChats, splitChats, openInMemory, refreshLibrary]);
 
   const handleDelete = useCallback(async (id) => {
     if (sessionChats.some((c) => c.id === id)) {
       setSessionChats((prev) => prev.filter((c) => c.id !== id));
       return;
     }
+    if (splitChats.some((c) => c.id === id)) {
+      setSplitChats((prev) => prev.filter((c) => c.id !== id));
+      return;
+    }
     await deleteChat(id).catch(() => setError('Failed to delete the chat.'));
     refreshLibrary();
-  }, [sessionChats, refreshLibrary]);
+  }, [sessionChats, splitChats, refreshLibrary]);
 
   const handleClearAll = useCallback(async () => {
     setSessionChats([]);
+    setSplitChats([]);
     setFeedMedia([]);
     setFeedTotalCount(0);
     if (isUnlocked()) await clearAll().catch(() => setError('Failed to clear storage.'));
@@ -502,6 +553,8 @@ export default function App() {
     setActive((a) => a && { ...a, meta: { ...a.meta, you, youConfident: true } });
     if (active.saved) {
       if (isUnlocked()) updateYou(id, you).catch(() => {});
+    } else if (active.remote) {
+      setSplitChats((prev) => prev.map((c) => (c.id === id ? { ...c, you, youConfident: true } : c)));
     } else {
       setSessionChats((prev) => prev.map((c) => (c.id === id ? { ...c, you, youConfident: true } : c)));
     }
@@ -515,16 +568,39 @@ export default function App() {
     setInvertedView((v) => !v);
   }, []);
 
-  const libraryChats = useMemo(() => [
-    ...sessionChats.map((c) => ({ ...chatMeta(c), unsaved: true })),
-    ...library.filter((m) => !sessionChats.some((c) => c.id === m.id)),
-  ], [sessionChats, library]);
+  const libraryChats = useMemo(() => {
+    const seen = new Set();
+    const out = [];
+    for (const c of sessionChats) {
+      seen.add(c.id);
+      out.push({ ...chatMeta(c), unsaved: true });
+    }
+    for (const m of library) {
+      if (!seen.has(m.id)) {
+        seen.add(m.id);
+        out.push(m);
+      }
+    }
+    for (const r of splitChats) {
+      if (!seen.has(r.id)) {
+        seen.add(r.id);
+        out.push({ ...r, unsaved: true });
+      }
+    }
+    return out;
+  }, [sessionChats, library, splitChats]);
 
   // Loads ONE chat + optional media blobs at a time so 500MB+ exports report
   // live progress and never freeze the UI before encoding begins.
   const loadSingleChatForExport = useCallback(async (id, { embedMedia = true, onMediaRead, shouldStop } = {}) => {
     const session = sessionChats.find((c) => c.id === id);
     if (session) return session;
+
+    const remoteEntry = splitChats.find((c) => c.id === id);
+    if (remoteEntry) {
+      const loadedRemote = await loadSplitChat(remoteEntry);
+      return { ...loadedRemote.meta, messages: loadedRemote.messages, media: [] };
+    }
 
     const loaded = await loadChat(id);
     if (!loaded) return null;
@@ -544,7 +620,7 @@ export default function App() {
       }
     }
     return { ...loaded.meta, messages: loaded.messages, media };
-  }, [sessionChats]);
+  }, [sessionChats, splitChats]);
 
   const exportModal = exportModalOpen && (
     <ExportJsonModal
@@ -578,6 +654,8 @@ export default function App() {
           onToggleInverted={toggleInverted}
           searchOpen={searchOpen}
           onSearchOpenChange={setSearchOpen}
+          busy={busy}
+          error={error}
         />
         {exportModal}
       </>

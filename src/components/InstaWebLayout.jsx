@@ -15,6 +15,7 @@ import {
   UserRound,
   Maximize2,
   Minimize2,
+  Loader2,
 } from 'lucide-react';
 import ChatView from './ChatView.jsx';
 import ChatToolbar from './ChatToolbar.jsx';
@@ -22,7 +23,7 @@ import ThemePicker from './ThemePicker.jsx';
 import InstaFeed from './InstaFeed.jsx';
 import { MediaContext } from '../hooks/useMediaUrl.js';
 import { useFullscreen } from '../hooks/useFullscreen.js';
-import { avatarGradientFor, avatarInitial, findOwnerProfileBlob } from '../utils/avatar.js';
+import { avatarGradientFor, avatarInitial, findOwnerProfileBlob, findOwnerProfileUrl } from '../utils/avatar.js';
 import { findIndexAtOrAfter, formatShortDate } from '../utils/layout.js';
 
 function InstagramGlyph({ size = 22 }) {
@@ -84,6 +85,8 @@ export default function InstaWebLayout({
   onToggleInverted,
   searchOpen,
   onSearchOpenChange,
+  busy,
+  error,
 }) {
   const [tab, setTab] = useState('messages'); // 'home' | 'messages' | 'reels'
   const [sidebarSearch, setSidebarSearch] = useState('');
@@ -92,6 +95,7 @@ export default function InstaWebLayout({
   const chatRef = useRef(null);
   const { supported: fsSupported, isFullscreen, toggleFullscreen } = useFullscreen();
   const ownerBlob = useMemo(() => findOwnerProfileBlob(feedMedia), [feedMedia]);
+  const ownerDirectUrl = useMemo(() => findOwnerProfileUrl(feedMedia), [feedMedia]);
   const [ownerUrlEntry, setOwnerUrlEntry] = useState(null);
 
   useEffect(() => {
@@ -107,7 +111,7 @@ export default function InstaWebLayout({
     };
   }, [ownerBlob]);
 
-  const ownerAvatarUrl = ownerBlob && ownerUrlEntry?.blob === ownerBlob ? ownerUrlEntry.url : null;
+  const ownerAvatarUrl = ownerBlob && ownerUrlEntry?.blob === ownerBlob ? ownerUrlEntry.url : ownerDirectUrl;
 
   const meta = activeChat?.meta ?? null;
   const messages = useMemo(
@@ -468,11 +472,38 @@ export default function InstaWebLayout({
             {/* Active chat pane */}
             <main
               className={`min-h-0 flex-1 flex-col overflow-hidden bg-ig-bg ${
-                activeChat ? 'flex' : 'hidden md:flex'
+                activeChat || busy || error ? 'flex' : 'hidden md:flex'
               }`}
             >
-              {activeChat ? (
+              {busy && !activeChat && (
+                <div className="flex flex-1 flex-col items-center justify-center gap-3 p-8 text-center">
+                  <Loader2 size={28} className="animate-spin text-accent" aria-hidden="true" />
+                  <p className="text-sm text-ig-text-secondary">{busy}</p>
+                </div>
+              )}
+              {error && !busy && !activeChat && (
+                <div className="flex flex-1 flex-col items-center justify-center gap-3 p-8 text-center">
+                  <p className="max-w-sm rounded-xl border border-danger/40 bg-danger/10 px-4 py-3 text-sm text-danger">
+                    {error}
+                  </p>
+                  <button
+                    type="button"
+                    onClick={onClearActiveChat}
+                    className="flex min-h-10 items-center gap-1.5 rounded-xl border border-ig-border px-4 py-2 text-xs font-medium text-ig-text-primary hover:bg-ig-surface-hover md:hidden"
+                  >
+                    <ArrowLeft size={14} />
+                    Back to messages
+                  </button>
+                </div>
+              )}
+              {activeChat && (
                 <>
+                  {busy && (
+                    <div className="flex shrink-0 items-center gap-2 border-b border-ig-border bg-ig-surface px-4 py-1.5 text-xs text-ig-text-secondary">
+                      <Loader2 size={13} className="animate-spin text-accent" aria-hidden="true" />
+                      <span>{busy}</span>
+                    </div>
+                  )}
                   <header className="flex shrink-0 items-center justify-between gap-2 border-b border-ig-border bg-ig-bg px-3 py-2.5 sm:px-5">
                     <div className="flex min-w-0 items-center gap-2.5">
                       <button
@@ -595,7 +626,8 @@ export default function InstaWebLayout({
                     activeMatch={activeMatch}
                   />
                 </>
-              ) : (
+              )}
+              {!activeChat && !busy && !error && (
                 <div className="flex flex-1 flex-col items-center justify-center p-8 text-center">
                   <div className="mb-4 flex h-20 w-20 items-center justify-center rounded-full border-2 border-ig-border text-ig-text-tertiary">
                     <Send size={34} className="-rotate-12" />

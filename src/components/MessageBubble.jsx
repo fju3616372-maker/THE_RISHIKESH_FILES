@@ -13,6 +13,7 @@ import {
 } from 'lucide-react';
 import { formatTimestamp } from '../utils/layout.js';
 import { useMediaUrl } from '../hooks/useMediaUrl.js';
+import { useNetworkQuality } from '../utils/networkQuality.js';
 import { avatarGradientFor, avatarInitial } from '../utils/avatar.js';
 
 /**
@@ -56,11 +57,19 @@ function confirmOpen(e, href) {
 }
 
 function PhotoItem({ uri }) {
-  const url = useMediaUrl(uri);
+  const quality = useNetworkQuality();
+  const url = useMediaUrl(uri, quality);
   if (url) {
     return (
       <a href={url} target="_blank" rel="noopener noreferrer" className="block">
-        <img src={url} alt="" loading="lazy" className="block max-h-80 w-full object-cover" />
+        <img
+          src={url}
+          alt=""
+          loading="lazy"
+          decoding="async"
+          fetchPriority={quality === 'low' ? 'low' : 'auto'}
+          className="block max-h-80 w-full object-cover"
+        />
       </a>
     );
   }
@@ -78,9 +87,18 @@ function PhotoItem({ uri }) {
 }
 
 function VideoItem({ uri }) {
-  const url = useMediaUrl(uri);
+  const quality = useNetworkQuality();
+  const url = useMediaUrl(uri, quality);
   if (url) {
-    return <video src={url} controls preload="metadata" className="block max-h-80 w-full bg-black" />;
+    return (
+      <video
+        src={url}
+        controls
+        playsInline
+        preload={quality === 'low' ? 'none' : 'metadata'}
+        className="block max-h-80 w-full bg-black"
+      />
+    );
   }
   return (
     <div className="relative w-64 max-w-full">
@@ -97,11 +115,12 @@ function VideoItem({ uri }) {
 }
 
 function AudioItem({ uri, isSent }) {
-  const url = useMediaUrl(uri);
+  const quality = useNetworkQuality();
+  const url = useMediaUrl(uri, quality);
   if (url) {
     return (
       <div className="px-2 py-2">
-        <audio src={url} controls preload="metadata" className="h-10 w-64 max-w-full" />
+        <audio src={url} controls preload={quality === 'low' ? 'none' : 'metadata'} className="h-10 w-64 max-w-full" />
       </div>
     );
   }
@@ -130,11 +149,12 @@ function AudioItem({ uri, isSent }) {
 }
 
 function StickerItem({ uri }) {
-  const url = useMediaUrl(uri);
+  const quality = useNetworkQuality();
+  const url = useMediaUrl(uri, quality);
   return (
     <div className="flex items-center justify-center p-2">
       {url ? (
-        <img src={url} alt="Sticker" className="h-32 w-32 object-contain" />
+        <img src={url} alt="Sticker" loading="lazy" decoding="async" className="h-32 w-32 object-contain" />
       ) : (
         <div className="flex h-24 w-24 flex-col items-center justify-center gap-1 rounded-xl bg-ig-surface-elevated text-ig-text-tertiary">
           <Sticker size={28} />
