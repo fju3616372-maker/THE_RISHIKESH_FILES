@@ -8,6 +8,7 @@ import ReimportPanel from './components/ReimportPanel.jsx';
 import ThemePicker from './components/ThemePicker.jsx';
 import InstaWebLayout from './components/InstaWebLayout.jsx';
 import ExportJsonModal from './components/ExportJsonModal.jsx';
+import DossierView from './components/DossierView.jsx';
 import ParseWorker from './workers/parseWorker.js?worker&inline';
 import { findSavedMatch, copyId, copyTitle } from './utils/library.js';
 import { loadCompiledExamples, loadSplitIndex } from './data/loadExamples.js';
@@ -338,6 +339,7 @@ export default function App() {
   const [invertedView, setInvertedView] = useState(false);
   const [searchOpen, setSearchOpen] = useState(false);
   const [instaUiMode, setInstaUiMode] = useState(readInstaUiPref);
+  const [showDossier, setShowDossier] = useState(true);
   const [exportModalOpen, setExportModalOpen] = useState(false);
   const [autoLoadPhase, setAutoLoadPhase] = useState('idle'); // 'idle' | 'loading' | 'error' | 'done' | 'cancelled'
   const [autoLoadStatus, setAutoLoadStatus] = useState(null);
@@ -715,6 +717,11 @@ export default function App() {
     runWorkerJob({ url: DEFAULT_REMOTE_BUNDLE_URL }, { isAutoLoad: true });
   }, [runWorkerJob]);
 
+  const handleSeeFullChats = useCallback(() => {
+    setShowDossier(false);
+    setInstaUi(true);
+  }, [setInstaUi]);
+
   const handleCancelAutoLoad = useCallback(() => {
     try {
       workerRef.current?.postMessage({ cancel: true });
@@ -1054,7 +1061,20 @@ export default function App() {
     />
   );
 
-  // First-open auto-load screen: only a Cancel button until user cancels or fails
+  // First-open Interactive Dossier view with hovering "See full chats" pill
+  if (showDossier) {
+    return (
+      <DossierView
+        autoLoadPhase={autoLoadPhase}
+        autoLoadStatus={autoLoadStatus}
+        bgProgress={bgProgress}
+        chatCount={libraryChats.length}
+        onSeeFullChats={handleSeeFullChats}
+      />
+    );
+  }
+
+  // Auto-load progress screen when user opens full chats before initial load completes
   if (autoLoadPhase === 'loading' || autoLoadPhase === 'error') {
     return (
       <AutoLoadScreen
