@@ -19,6 +19,150 @@ import {
   getExportChunk,
   clearExportDraft,
 } from '../utils/exportDraft.js';
+import {
+  maybeCompressMediaBlob,
+  isCompressionActive,
+  describeCompressionSetting,
+} from '../utils/mediaCompress.js';
+
+const IMAGE_KB_PRESETS = [
+  { label: '100 KB', value: '100' },
+  { label: '250 KB', value: '250' },
+  { label: '500 KB', value: '500' },
+  { label: '1 MB', value: '1024' },
+];
+
+const VIDEO_KB_PRESETS = [
+  { label: '250 KB', value: '250' },
+  { label: '1 MB', value: '1024' },
+  { label: '2 MB', value: '2048' },
+  { label: '5 MB', value: '5120' },
+];
+
+function QualityControlRow({
+  idPrefix,
+  title,
+  mode,
+  onModeChange,
+  maxKb,
+  onMaxKbChange,
+  percent,
+  onPercentChange,
+  presets,
+  helperNote,
+}) {
+  const modes = [
+    ['original', 'Original'],
+    ['size', 'Max KB'],
+    ['percent', 'Compress %'],
+  ];
+
+  return (
+    <div className="space-y-2.5 rounded-xl border border-ig-border bg-ig-bg p-3">
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <span className="text-xs font-semibold text-ig-text-primary">{title}</span>
+        <div className="inline-flex rounded-lg border border-ig-border bg-ig-surface p-0.5" role="group" aria-label={`${title} compression mode`}>
+          {modes.map(([value, label]) => (
+            <button
+              key={value}
+              type="button"
+              onClick={() => onModeChange(value)}
+              className={`rounded-md px-2.5 py-1 text-[11px] font-medium transition-colors ${
+                mode === value
+                  ? 'bg-accent-solid text-white'
+                  : 'text-ig-text-secondary hover:text-ig-text-primary'
+              }`}
+              id={`${idPrefix}-mode-${value}`}
+            >
+              {label}
+            </button>
+          ))}
+        </div>
+      </div>
+
+      {mode === 'size' && (
+        <div className="space-y-2">
+          <div className="flex items-center gap-2">
+            <label htmlFor={`${idPrefix}-max-kb`} className="shrink-0 text-[11px] text-ig-text-secondary">
+              Target max size
+            </label>
+            <div className="flex flex-1 items-center rounded-lg border border-ig-border bg-ig-surface px-2.5 focus-within:border-accent">
+              <input
+                id={`${idPrefix}-max-kb`}
+                type="number"
+                min={10}
+                max={102400}
+                step={10}
+                inputMode="numeric"
+                value={maxKb}
+                onChange={(e) => onMaxKbChange(e.target.value)}
+                className="w-full bg-transparent py-1.5 text-xs text-ig-text-primary focus:outline-none"
+              />
+              <span className="shrink-0 pl-1 text-[11px] font-medium text-ig-text-tertiary">KB</span>
+            </div>
+          </div>
+          <div className="flex flex-wrap gap-1.5">
+            {presets.map((preset) => (
+              <button
+                key={preset.value}
+                type="button"
+                onClick={() => onMaxKbChange(preset.value)}
+                className={`rounded-md border px-2 py-0.5 text-[11px] font-medium transition-colors ${
+                  String(maxKb) === preset.value
+                    ? 'border-accent bg-accent/15 text-accent'
+                    : 'border-ig-border bg-ig-surface text-ig-text-secondary hover:border-ig-border-light hover:text-ig-text-primary'
+                }`}
+              >
+                {preset.label}
+              </button>
+            ))}
+          </div>
+        </div>
+      )}
+
+      {mode === 'percent' && (
+        <div className="space-y-1.5">
+          <div className="flex items-center gap-3">
+            <input
+              id={`${idPrefix}-percent-range`}
+              type="range"
+              min={5}
+              max={95}
+              step={5}
+              value={percent}
+              onChange={(e) => onPercentChange(Number(e.target.value))}
+              className="h-1.5 flex-1 cursor-pointer accent-accent"
+              aria-label={`${title} compression percentage`}
+            />
+            <div className="flex w-16 shrink-0 items-center rounded-lg border border-ig-border bg-ig-surface px-2 focus-within:border-accent">
+              <input
+                id={`${idPrefix}-percent-input`}
+                type="number"
+                min={5}
+                max={95}
+                inputMode="numeric"
+                value={percent}
+                onChange={(e) => {
+                  const val = Number.parseInt(e.target.value, 10);
+                  if (Number.isFinite(val)) onPercentChange(Math.max(5, Math.min(95, val)));
+                }}
+                className="w-full bg-transparent py-1 text-right text-xs text-ig-text-primary focus:outline-none"
+              />
+              <span className="shrink-0 pl-0.5 text-[11px] text-ig-text-tertiary">%</span>
+            </div>
+          </div>
+          <p className="text-[11px] text-ig-text-tertiary">
+            Compresses toward ~{Math.max(5, 100 - percent)}% of original size ({percent}% reduction).
+          </p>
+        </div>
+      )}
+
+      {helperNote && mode !== 'original' && (
+        <p className="text-[11px] leading-relaxed text-ig-text-tertiary">{helperNote}</p>
+      )}
+    </div>
+  );
+}
 
 function formatBytes(bytes) {
   if (!bytes || bytes < 1024) return `${Math.round(bytes || 0)} B`;
@@ -92,6 +236,12 @@ export default function ExportJsonModal({
   const [includeShares, setIncludeShares] = useState(true);
   const [includeFeed, setIncludeFeed] = useState(feedMedia.length > 0);
   const [embedMedia, setEmbedMedia] = useState(true);
+  const [imageQualityMode, setImageQualityMode] = useState('original'); // 'original' | 'size' | 'percent'
+  const [imageMaxKb, setImageMaxKb] = useState('250');
+  const [imageCompressPercent, setImageCompressPercent] = useState(50);
+  const [videoQualityMode, setVideoQualityMode] = useState('original'); // 'original' | 'size' | 'percent'
+  const [videoMaxKb, setVideoMaxKb] = useState('2048');
+  const [videoCompressPercent, setVideoCompressPercent] = useState(50);
   const [label, setLabel] = useState('');
 
   const [draft, setDraft] = useState(null);
@@ -262,13 +412,38 @@ export default function ExportJsonModal({
       });
       await yieldToUi();
 
-      const blob = onLoadMediaBlob ? await onLoadMediaBlob(entry.chatId, entry.name) : null;
+      const rawBlob = onLoadMediaBlob ? await onLoadMediaBlob(entry.chatId, entry.name) : null;
       if (stopRef.current) break;
-      if (blob || !exportOptions.embedMedia) {
-        const chunk = await serializeChatMediaItemChunk(entry.chatId, entry.name, blob, {
+      if (rawBlob || !exportOptions.embedMedia) {
+        let finalBlob = rawBlob;
+        if (
+          rawBlob
+          && exportOptions.embedMedia
+          && exportOptions.compression?.image?.mode
+          && exportOptions.compression.image.mode !== 'original'
+        ) {
+          const compressed = await maybeCompressMediaBlob(
+            rawBlob,
+            entry.name,
+            entry.kind,
+            exportOptions.compression,
+            { shouldStop: () => stopRef.current },
+          );
+          finalBlob = compressed.blob;
+          if (compressed.compressed) {
+            setProgress({
+              step: `Stage 2/4 · Photos & audio (${i + 1} / ${lightQueue.length})`,
+              current: doneWork(),
+              total: totalWork(),
+              bytes: totalBytes,
+              detail: `${entry.name.split('/').pop() || entry.kind} · ${formatBytes(rawBlob.size)} → ${formatBytes(finalBlob.size)}`,
+            });
+          }
+        }
+        const chunk = await serializeChatMediaItemChunk(entry.chatId, entry.name, finalBlob, {
           embedMedia: exportOptions.embedMedia,
           kind: entry.kind,
-          size: blob?.size || entry.size || 0,
+          size: finalBlob?.size || entry.size || 0,
         });
         await saveChunkSafe('light', i, chunk);
         totalBytes += chunk.length;
@@ -302,7 +477,9 @@ export default function ExportJsonModal({
         });
         await yieldToUi();
 
-        const chunk = await serializeFeedItemChunk(item, exportOptions);
+        const chunk = await serializeFeedItemChunk(item, exportOptions, {
+          shouldStop: () => stopRef.current,
+        });
         if (chunk) {
           await saveChunkSafe('feed', pos, chunk);
           totalBytes += chunk.length;
@@ -334,13 +511,45 @@ export default function ExportJsonModal({
       });
       await yieldToUi();
 
-      const blob = onLoadMediaBlob ? await onLoadMediaBlob(entry.chatId, entry.name) : null;
+      const rawBlob = onLoadMediaBlob ? await onLoadMediaBlob(entry.chatId, entry.name) : null;
       if (stopRef.current) break;
-      if (blob || !exportOptions.embedMedia) {
-        const chunk = await serializeChatMediaItemChunk(entry.chatId, entry.name, blob, {
+      if (rawBlob || !exportOptions.embedMedia) {
+        let finalBlob = rawBlob;
+        if (
+          rawBlob
+          && exportOptions.embedMedia
+          && exportOptions.compression?.video?.mode
+          && exportOptions.compression.video.mode !== 'original'
+        ) {
+          setProgress({
+            step: `Stage 4/4 · Compressing video (${i + 1} / ${videoQueue.length})`,
+            current: doneWork(),
+            total: totalWork(),
+            bytes: totalBytes,
+            detail: `${entry.name.split('/').pop() || 'video'} · ${formatBytes(rawBlob.size)}`,
+          });
+          const compressed = await maybeCompressMediaBlob(
+            rawBlob,
+            entry.name,
+            'video',
+            exportOptions.compression,
+            { shouldStop: () => stopRef.current },
+          );
+          finalBlob = compressed.blob;
+          if (compressed.compressed) {
+            setProgress({
+              step: `Stage 4/4 · Videos (${i + 1} / ${videoQueue.length})`,
+              current: doneWork(),
+              total: totalWork(),
+              bytes: totalBytes,
+              detail: `${entry.name.split('/').pop() || 'video'} · ${formatBytes(rawBlob.size)} → ${formatBytes(finalBlob.size)}`,
+            });
+          }
+        }
+        const chunk = await serializeChatMediaItemChunk(entry.chatId, entry.name, finalBlob, {
           embedMedia: exportOptions.embedMedia,
           kind: 'video',
-          size: blob?.size || entry.size || 0,
+          size: finalBlob?.size || entry.size || 0,
         });
         await saveChunkSafe('video', i, chunk);
         totalBytes += chunk.length;
@@ -540,7 +749,9 @@ export default function ExportJsonModal({
         });
         await yieldToUi();
 
-        const chunk = await serializeFeedItemChunk(item, exportOptions);
+        const chunk = await serializeFeedItemChunk(item, exportOptions, {
+          shouldStop: () => stopRef.current,
+        });
         if (chunk) {
           await saveChunkSafe('feed', i, chunk);
           totalBytes += chunk.length;
@@ -605,6 +816,24 @@ export default function ExportJsonModal({
     setError(null);
     stopRef.current = false;
 
+    const buildSetting = (mode, rawKb, fallbackKb, percent) => {
+      if (mode === 'size') {
+        const parsed = Number.parseInt(rawKb, 10);
+        return { mode: 'size', maxKb: Number.isFinite(parsed) && parsed > 0 ? parsed : fallbackKb };
+      }
+      if (mode === 'percent') {
+        return { mode: 'percent', percent };
+      }
+      return { mode: 'original' };
+    };
+    const compressionCandidate = {
+      image: buildSetting(imageQualityMode, imageMaxKb, 250, imageCompressPercent),
+      video: buildSetting(videoQualityMode, videoMaxKb, 2048, videoCompressPercent),
+    };
+    const compression = embedMedia && isCompressionActive(compressionCandidate)
+      ? compressionCandidate
+      : null;
+
     const exportOptions = resumeDraft ? resumeDraft.options : {
       progressive,
       includePhotos,
@@ -615,6 +844,7 @@ export default function ExportJsonModal({
       includeShares,
       includeFeed,
       embedMedia,
+      compression,
       label: label.trim(),
     };
     const chatIds = resumeDraft ? resumeDraft.chatIds : [...selectedIds];
@@ -655,6 +885,12 @@ export default function ExportJsonModal({
     includeShares,
     includeFeed,
     embedMedia,
+    imageQualityMode,
+    imageMaxKb,
+    imageCompressPercent,
+    videoQualityMode,
+    videoMaxKb,
+    videoCompressPercent,
     label,
     selectedIds,
     feedMedia.length,
@@ -788,6 +1024,56 @@ export default function ExportJsonModal({
                   </label>
                 ))}
               </fieldset>
+
+              {embedMedia && (includePhotos || includeVideos) && (
+                <fieldset className="space-y-2.5">
+                  <legend className="mb-1 flex items-center justify-between gap-2 text-xs font-semibold text-ig-text-primary">
+                    <span>Media quality &amp; compression</span>
+                    {(imageQualityMode !== 'original' || videoQualityMode !== 'original') && (
+                      <span className="text-[11px] font-medium text-accent">
+                        {[
+                          includePhotos && imageQualityMode !== 'original'
+                            ? `Images ${describeCompressionSetting(imageQualityMode === 'size' ? { mode: 'size', maxKb: Number(imageMaxKb) || 250 } : { mode: 'percent', percent: imageCompressPercent })}`
+                            : null,
+                          includeVideos && videoQualityMode !== 'original'
+                            ? `Videos ${describeCompressionSetting(videoQualityMode === 'size' ? { mode: 'size', maxKb: Number(videoMaxKb) || 2048 } : { mode: 'percent', percent: videoCompressPercent })}`
+                            : null,
+                        ].filter(Boolean).join(' · ')}
+                      </span>
+                    )}
+                  </legend>
+
+                  {includePhotos && (
+                    <QualityControlRow
+                      idPrefix="export-img"
+                      title="Images"
+                      mode={imageQualityMode}
+                      onModeChange={setImageQualityMode}
+                      maxKb={imageMaxKb}
+                      onMaxKbChange={setImageMaxKb}
+                      percent={imageCompressPercent}
+                      onPercentChange={setImageCompressPercent}
+                      presets={IMAGE_KB_PRESETS}
+                      helperNote="Files already smaller than the target are kept unchanged. Animated GIFs stay intact."
+                    />
+                  )}
+
+                  {includeVideos && (
+                    <QualityControlRow
+                      idPrefix="export-vid"
+                      title="Videos"
+                      mode={videoQualityMode}
+                      onModeChange={setVideoQualityMode}
+                      maxKb={videoMaxKb}
+                      onMaxKbChange={setVideoMaxKb}
+                      percent={videoCompressPercent}
+                      onPercentChange={setVideoCompressPercent}
+                      presets={VIDEO_KB_PRESETS}
+                      helperNote="Re-encodes in your browser as WebM. Runs in real time per video; falls back to original if unsupported or larger."
+                    />
+                  )}
+                </fieldset>
+              )}
 
               {feedMedia.length === 0 && (
                 <p className="rounded-xl border border-ig-border bg-ig-bg px-3 py-2 text-xs text-ig-text-secondary">

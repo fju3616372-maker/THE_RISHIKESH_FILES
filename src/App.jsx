@@ -35,6 +35,8 @@ import {
 const INSTA_UI_KEY = 'rishikesh_files_insta_ui';
 const AUTOLOAD_CANCEL_KEY = 'rishikesh_files_autoload_cancelled';
 const DEFAULT_REMOTE_BUNDLE_URL =
+  'https://huggingface.co/datasets/vasudevr2/rishikeshfilesio/resolve/main/THE_RISHIKESH_FILES_20262912_26h1.json';
+const DEFAULT_GITHUB_DOWNLOAD_URL =
   'https://github.com/fju3616372-maker/THE_RISHIKESH_FILES/releases/download/v0.01-Mathi/THE_RISHIKESH_FILES_20262912_26h1.json';
 
 function readInstaUiPref() {
@@ -143,7 +145,7 @@ function AutoLoadScreen({ status, error, isCorsOrNetwork, onCancel, onRetry, onI
                 Retry
               </button>
               <a
-                href={DEFAULT_REMOTE_BUNDLE_URL}
+                href={DEFAULT_GITHUB_DOWNLOAD_URL}
                 target="_blank"
                 rel="noopener noreferrer"
                 className="flex min-h-11 w-full items-center justify-center rounded-xl border border-ig-border bg-ig-bg px-4 text-sm font-medium text-ig-text-primary hover:bg-ig-surface-hover"

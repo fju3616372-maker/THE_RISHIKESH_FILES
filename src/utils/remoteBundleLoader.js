@@ -2,43 +2,18 @@ import { streamCompiledBundleFromStream } from './bundleFormat.js';
 
 const HEADER_TIMEOUT_MS = 15000;
 
-export const CORS_PROXIES = [
-  {
-    id: 'corsproxy-io',
-    name: 'CorsProxy.io',
-    buildUrl: (target) => `https://corsproxy.io/?url=${encodeURIComponent(target)}`,
-  },
-  {
-    id: 'corsfix',
-    name: 'Corsfix',
-    buildUrl: (target) => `https://proxy.corsfix.com/?${target}`,
-  },
-  {
-    id: 'allorigins',
-    name: 'AllOrigins',
-    buildUrl: (target) => `https://api.allorigins.win/raw?url=${encodeURIComponent(target)}`,
-  },
-  {
-    id: 'codetabs',
-    name: 'CodeTabs',
-    buildUrl: (target) => `https://api.codetabs.com/v1/proxy?quest=${encodeURIComponent(target)}`,
-  },
-];
-
 function formatMb(bytes) {
   if (!bytes || bytes <= 0) return '0 MB';
   return `${(bytes / (1024 * 1024)).toFixed(bytes < 10 * 1024 * 1024 ? 1 : 0)} MB`;
 }
 
-function buildDownloadCandidates(url) {
-  const isGitHubRelease = /github\.com\/.+\/releases\/download\//i.test(url);
-  const direct = { id: 'direct', name: 'Direct', requestUrl: url };
-  const proxied = CORS_PROXIES.map((p) => ({
-    id: p.id,
-    name: p.name,
-    requestUrl: p.buildUrl(url),
-  }));
-  return isGitHubRelease ? [...proxied, direct] : [direct, ...proxied];
+function normalizeRemoteBundleUrl(url) {
+  const trimmed = String(url || '').trim();
+  // HuggingFace `/blob/` serves an HTML viewer; `/resolve/` serves the raw CORS-enabled JSON file.
+  if (/^https?:\/\/huggingface\.co\/datasets\/[^/]+\/[^/]+\/blob\//i.test(trimmed)) {
+    return trimmed.replace(/\/blob\//i, '/resolve/');
+  }
+  return trimmed;
 }
 
 function looksLikeHtml(bytes) {
@@ -47,7 +22,7 @@ function looksLikeHtml(bytes) {
   return sample.startsWith('<!doctype html') || sample.startsWith('<html');
 }
 
-async function fetchCandidateResponse(candidate, parentSignal) {
+async function fetchDirectResponse(requestUrl, parentSignal) {
   const timeoutController = new AbortController();
   const onParentAbort = () => timeoutController.abort();
   let timedOut = false;
@@ -58,7 +33,7 @@ async function fetchCandidateResponse(candidate, parentSignal) {
   parentSignal?.addEventListener('abort', onParentAbort, { once: true });
 
   try {
-    const response = await fetch(candidate.requestUrl, {
+    const response = await fetch(requestUrl, {
       method: 'GET',
       mode: 'cors',
       credentials: 'omit',
@@ -73,7 +48,7 @@ async function fetchCandidateResponse(candidate, parentSignal) {
     }
     const contentType = (response.headers.get('content-type') || '').toLowerCase();
     if (contentType.includes('text/html')) {
-      throw new Error('Proxy returned HTML instead of JSON');
+      throw new Error('Server returned HTML instead of JSON');
     }
     return response;
   } catch (err) {
@@ -91,9 +66,8 @@ async function fetchCandidateResponse(candidate, parentSignal) {
 }
 
 /**
- * Fetches and streams a remote compiled THE_RISHIKESH_FILES JSON bundle,
- * automatically falling back through free CORS proxies (CorsProxy.io, Corsfix,
- * AllOrigins, CodeTabs) when GitHub Releases blocks direct browser fetches.
+ * Fetches and streams a remote compiled THE_RISHIKESH_FILES JSON bundle
+ * directly over CORS (no proxy needed).
  */
 export async function loadCompiledBundleFromUrl(
   url,
@@ -103,52 +77,37 @@ export async function loadCompiledBundleFromUrl(
     throw new Error('Missing bundle URL.');
   }
 
-  const candidates = buildDownloadCandidates(url);
-  const errors = [];
-  let chosenResponse = null;
-  let chosenName = '';
-  let firstChunk = null;
+  const requestUrl = normalizeRemoteBundleUrl(url);
+  const chosenName = 'Direct';
+  let chosenResponse;
+  let firstChunk;
 
-  for (let i = 0; i < candidates.length; i++) {
-    if (signal?.aborted) {
-      throw new DOMException('Download cancelled', 'AbortError');
+  onStatus?.({
+    phase: 'loading_files',
+    bytesRead: 0,
+    totalBytes: 0,
+    percent: 0,
+    label: 'Loading files…',
+  });
+
+  try {
+    const response = await fetchDirectResponse(requestUrl, signal);
+    const tempReader = response.body.getReader();
+    const first = await tempReader.read();
+    if (first.done || !first.value || first.value.byteLength === 0) {
+      tempReader.releaseLock();
+      throw new Error('empty response');
     }
-
-    const candidate = candidates[i];
-    const label = i === 0
-      ? `Loading files via ${candidate.name}…`
-      : `Trying fallback (${candidate.name} ${i + 1}/${candidates.length})…`;
-    onStatus?.({ phase: 'loading_files', bytesRead: 0, totalBytes: 0, percent: 0, label });
-
-    try {
-      const response = await fetchCandidateResponse(candidate, signal);
-      // Peek the first chunk so proxies that return HTTP 200 HTML error pages are skipped cleanly
-      const tempReader = response.body.getReader();
-      const first = await tempReader.read();
-      if (first.done || !first.value || first.value.byteLength === 0) {
-        tempReader.releaseLock();
-        throw new Error('empty response');
-      }
-      if (looksLikeHtml(first.value)) {
-        await tempReader.cancel().catch(() => {});
-        throw new Error('proxy returned HTML error page');
-      }
-      chosenResponse = response;
-      chosenName = candidate.name;
-      firstChunk = { reader: tempReader, value: first.value };
-      break;
-    } catch (err) {
-      if (err?.name === 'AbortError' || signal?.aborted) throw err;
-      const reason = err instanceof TypeError ? 'CORS/network error' : (err?.message || 'failed');
-      errors.push(`${candidate.name}: ${reason}`);
+    if (looksLikeHtml(first.value)) {
+      await tempReader.cancel().catch(() => {});
+      throw new Error('Server returned HTML instead of JSON');
     }
-  }
-
-  if (!chosenResponse || !firstChunk) {
-    const last = errors[errors.length - 1] || 'unknown error';
-    const wrapped = new Error(
-      `Could not download via direct fetch or ${CORS_PROXIES.length} free CORS proxies. (${last})`,
-    );
+    chosenResponse = response;
+    firstChunk = { reader: tempReader, value: first.value };
+  } catch (err) {
+    if (err?.name === 'AbortError' || signal?.aborted) throw err;
+    const reason = err instanceof TypeError ? 'CORS/network error' : (err?.message || 'failed');
+    const wrapped = new Error(`Could not download the file directly. (${reason})`);
     wrapped.isCorsOrNetwork = true;
     throw wrapped;
   }
@@ -171,7 +130,7 @@ export async function loadCompiledBundleFromUrl(
         bytesRead: lastBytes,
         totalBytes,
         percent: pct,
-        label: `Loading chats via ${chosenName}… ${sizeText}`,
+        label: `Loading chats… ${sizeText}`,
       });
     }
   };
@@ -215,7 +174,7 @@ export async function loadCompiledBundleFromUrl(
           bytesRead: lastBytes,
           totalBytes,
           percent: pct,
-          label: `Loading files via ${chosenName}… ${sizeText}`,
+          label: `Loading files… ${sizeText}`,
         });
         controller.enqueue(chunk);
         return;
@@ -239,8 +198,8 @@ export async function loadCompiledBundleFromUrl(
             totalBytes,
             percent: pct,
             label: lastBytes < 65536
-              ? `Loading files via ${chosenName}… ${sizeText}`
-              : `Loading chats via ${chosenName}… ${sizeText}`,
+              ? `Loading files… ${sizeText}`
+              : `Loading chats… ${sizeText}`,
           });
         }
         controller.enqueue(value);

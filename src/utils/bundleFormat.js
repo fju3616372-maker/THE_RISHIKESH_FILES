@@ -38,6 +38,7 @@
 
 import { chatId, mimeFor } from '../parsers/common.js';
 import { normalizeMediaPath } from '../parsers/instagram.js';
+import { maybeCompressMediaBlob } from './mediaCompress.js';
 
 export const BUNDLE_FORMAT = 'the_rishikesh_files';
 export const BUNDLE_VERSION = 1;
@@ -833,6 +834,7 @@ export async function serializeChatChunk(chat, options, { onMediaProgress, shoul
     includeReactions = true,
     includeShares = true,
     embedMedia = true,
+    compression = null,
   } = options;
 
   const messages = (chat.messages || []).map((m) => ({
@@ -862,10 +864,14 @@ export async function serializeChatChunk(chat, options, { onMediaProgress, shoul
     const normName = normalizeMediaPath(item.name);
     if (embedMedia && item.blob instanceof Blob) {
       onMediaProgress?.(idx + 1, mediaEntries.length, normName);
-      const dataUrl = await blobToDataUrl(item.blob);
+      const { blob: finalBlob } = compression
+        ? await maybeCompressMediaBlob(item.blob, normName, '', compression, { shouldStop })
+        : { blob: item.blob };
+      if (shouldStop?.()) return null;
+      const dataUrl = await blobToDataUrl(finalBlob);
       outMedia.push({
         name: normName,
-        type: item.blob.type || mimeFor(normName),
+        type: finalBlob.type || mimeFor(normName),
         dataUrl,
       });
     } else {
@@ -976,10 +982,16 @@ export async function serializeChatMediaItemChunk(chatIdValue, name, blob, { emb
 /**
  * Serializes a single non-chat feedMedia item into a JSON string chunk.
  */
-export async function serializeFeedItemChunk(item, options) {
-  const { includePhotos = true, includeVideos = true, embedMedia = true } = options;
+export async function serializeFeedItemChunk(item, options, { shouldStop } = {}) {
+  const { includePhotos = true, includeVideos = true, embedMedia = true, compression = null } = options;
   if (item.kind === 'image' && !includePhotos) return null;
   if (item.kind === 'video' && !includeVideos) return null;
+
+  let finalBlob = item.blob;
+  if (embedMedia && item.blob instanceof Blob && compression) {
+    const res = await maybeCompressMediaBlob(item.blob, item.name, item.kind, compression, { shouldStop });
+    finalBlob = res.blob;
+  }
 
   const base = {
     id: item.id,
@@ -987,13 +999,13 @@ export async function serializeFeedItemChunk(item, options) {
     kind: item.kind,
     category: item.category,
     timestamp: item.timestamp || 0,
-    type: item.blob?.type || mimeFor(item.name),
+    type: finalBlob?.type || mimeFor(item.name),
   };
 
-  if (embedMedia && item.blob instanceof Blob) {
+  if (embedMedia && finalBlob instanceof Blob) {
     return JSON.stringify({
       ...base,
-      dataUrl: await blobToDataUrl(item.blob),
+      dataUrl: await blobToDataUrl(finalBlob),
     });
   }
   return JSON.stringify({

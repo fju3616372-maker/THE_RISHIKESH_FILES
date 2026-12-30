@@ -17,7 +17,7 @@ const CSP = [
   "img-src 'self' blob: data:",
   "media-src 'self' blob:",
   "font-src 'self' data:",
-  "connect-src 'self' https://github.com https://objects.githubusercontent.com https://*.githubusercontent.com https://corsproxy.io https://proxy.corsfix.com https://api.allorigins.win https://api.codetabs.com https://api.llm7.io https://g4f.space https://ai-gateway.kilo.ai https://api.kilo.ai",
+  "connect-src 'self' https://huggingface.co https://*.huggingface.co https://*.hf.co https://github.com https://objects.githubusercontent.com https://*.githubusercontent.com https://corsproxy.io https://proxy.corsfix.com https://api.allorigins.win https://api.codetabs.com https://api.llm7.io https://g4f.space https://ai-gateway.kilo.ai https://api.kilo.ai",
   "object-src 'none'",
   "form-action 'none'",
   "base-uri 'none'",
