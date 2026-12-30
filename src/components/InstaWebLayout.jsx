@@ -18,8 +18,10 @@ import {
   Loader2,
   MoreHorizontal,
   X,
+  Lock,
 } from 'lucide-react';
 import ChatView from './ChatView.jsx';
+import CensoredChatView from './CensoredChatView.jsx';
 import ChatToolbar from './ChatToolbar.jsx';
 import ChatMediaGrid from './ChatMediaGrid.jsx';
 import AskAiSheet from './AskAiSheet.jsx';
@@ -515,8 +517,9 @@ export default function InstaWebLayout({
                               </div>
                               <div className="min-w-0 flex-1">
                                 <div className="flex items-center justify-between gap-2">
-                                  <span className="truncate text-sm font-semibold text-ig-text-primary">
-                                    {c.title}
+                                  <span className="flex min-w-0 items-center gap-1.5 truncate text-sm font-semibold text-ig-text-primary">
+                                    <span className="truncate">{c.title}</span>
+                                    {c.censored && <Lock size={12} className="shrink-0 text-danger" aria-hidden="true" />}
                                   </span>
                                   {c.lastTs > 0 && (
                                     <span className="shrink-0 text-[11px] text-ig-text-tertiary">
@@ -572,7 +575,10 @@ export default function InstaWebLayout({
                     </button>
                   </div>
                 )}
-                {activeChat && mediaGridOpen && (
+                {activeChat && activeChat.censored && (
+                  <CensoredChatView meta={meta} onBack={onClearActiveChat} />
+                )}
+                {activeChat && !activeChat.censored && mediaGridOpen && (
                   <ChatMediaGrid
                     meta={meta}
                     messages={messages}
@@ -586,7 +592,7 @@ export default function InstaWebLayout({
                     initialSection="media"
                   />
                 )}
-                {activeChat && !mediaGridOpen && (
+                {activeChat && !activeChat.censored && !mediaGridOpen && (
                   <>
                     {busy && (
                       <div className="flex shrink-0 items-center gap-2 border-b border-ig-border bg-ig-surface px-4 py-1.5 text-xs text-ig-text-secondary">

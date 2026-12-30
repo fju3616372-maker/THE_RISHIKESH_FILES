@@ -35,9 +35,43 @@ import {
 const INSTA_UI_KEY = 'rishikesh_files_insta_ui';
 const AUTOLOAD_CANCEL_KEY = 'rishikesh_files_autoload_cancelled';
 const DEFAULT_REMOTE_BUNDLE_URL =
-  'https://huggingface.co/datasets/vasudevr2/rishikeshfilesio/resolve/main/THE_RISHIKESH_FILES_20262912_26h1.json';
+  'https://huggingface.co/datasets/vasudevr2/rishikeshfilesio/resolve/main/THE_RISHIKESH_FILES_20262912_26h1_censored.json';
+const CENSORED_BUNDLE_FILENAME = 'THE_RISHIKESH_FILES_20262912_26h1_censored.json';
 const DEFAULT_GITHUB_DOWNLOAD_URL =
   'https://github.com/fju3616372-maker/THE_RISHIKESH_FILES/releases/download/v0.01-Mathi/THE_RISHIKESH_FILES_20262912_26h1.json';
+
+const CENSORED_EXTRA_CHATS = [
+  {
+    id: 'censored-abhiram',
+    title: 'abhiram',
+    platform: 'instagram',
+    participants: ['abhiram'],
+    you: '',
+    youConfident: false,
+    firstTs: null,
+    lastTs: null,
+    messageCount: 11457,
+    mediaCount: 0,
+    lastPreview: 'Censored · 11,457 messages',
+    censored: true,
+    unsaved: true,
+  },
+  {
+    id: 'censored-aman-krish',
+    title: 'aman krish',
+    platform: 'instagram',
+    participants: ['aman krish'],
+    you: '',
+    youConfident: false,
+    firstTs: null,
+    lastTs: null,
+    messageCount: 234,
+    mediaCount: 0,
+    lastPreview: 'Censored · 234 messages',
+    censored: true,
+    unsaved: true,
+  },
+];
 
 function readInstaUiPref() {
   try {
@@ -309,6 +343,7 @@ export default function App() {
   const [autoLoadStatus, setAutoLoadStatus] = useState(null);
   const [autoLoadError, setAutoLoadError] = useState(null);
   const [autoLoadCors, setAutoLoadCors] = useState(false);
+  const [censoredExtrasActive, setCensoredExtrasActive] = useState(false);
   const [vaultReady, setVaultReady] = useState(false);
   const autoLoadStartedRef = useRef(false);
   const workerRef = useRef(null);
@@ -481,6 +516,7 @@ export default function App() {
     setError(null);
     setNotice(null);
     setReimport(null);
+    setCensoredExtrasActive(false);
     if (example.isSplit && example.splitData) {
       setSplitChats(example.splitData.chats);
       if (example.splitData.feedMedia.length > 0) {
@@ -550,6 +586,7 @@ export default function App() {
           setBgProgress('Chats ready · loading media…');
           keepInSession(chats);
           if (isAutoLoad) {
+            setCensoredExtrasActive(true);
             setAutoLoadPhase('done');
             setInstaUi(true);
           } else if (chats.length > 1) {
@@ -654,6 +691,9 @@ export default function App() {
     setBgProgress(null);
     setAutoLoadPhase('done');
     writeAutoLoadCancelled(true);
+    setCensoredExtrasActive(
+      files.some((file) => String(file?.name || '').toLowerCase() === CENSORED_BUNDLE_FILENAME.toLowerCase()),
+    );
 
     runWorkerJob({
       files: files.map((file) => ({
@@ -777,6 +817,7 @@ export default function App() {
     setNotice(null);
     setBusy(null);
     setBgProgress(null);
+    setCensoredExtrasActive(false);
     setAutoLoadPhase('cancelled');
     writeAutoLoadCancelled(true);
     setInstaUi(false);
@@ -796,6 +837,20 @@ export default function App() {
   const handleOpen = useCallback(async (id) => {
     setError(null);
     setNotice(null);
+
+    const censoredEntry = censoredExtrasActive
+      ? CENSORED_EXTRA_CHATS.find((c) => c.id === id)
+      : null;
+    if (censoredEntry) {
+      setActive({
+        meta: censoredEntry,
+        messages: [],
+        media: memoryMediaSource([]),
+        saved: false,
+        censored: true,
+      });
+      return;
+    }
 
     const session = sessionChats.find((c) => c.id === id);
     if (session) {
@@ -833,7 +888,7 @@ export default function App() {
     } catch {
       setError('Failed to open the saved chat.');
     }
-  }, [sessionChats, splitChats, openInMemory, refreshLibrary]);
+  }, [sessionChats, splitChats, censoredExtrasActive, openInMemory, refreshLibrary]);
 
   const handleDelete = useCallback(async (id) => {
     sessionMediaRef.current.delete(id);
@@ -858,6 +913,7 @@ export default function App() {
     setSplitChats([]);
     setFeedMedia([]);
     setFeedTotalCount(0);
+    setCensoredExtrasActive(false);
     if (isUnlocked()) await clearAll().catch(() => setError('Failed to clear storage.'));
     setNotice(null);
     refreshLibrary();
@@ -918,12 +974,21 @@ export default function App() {
         out.push({ ...r, unsaved: true });
       }
     }
+    if (censoredExtrasActive) {
+      for (const extra of CENSORED_EXTRA_CHATS) {
+        if (!seen.has(extra.id)) {
+          seen.add(extra.id);
+          out.push(extra);
+        }
+      }
+    }
     return out;
-  }, [sessionChats, library, splitChats]);
+  }, [sessionChats, library, splitChats, censoredExtrasActive]);
 
   // Loads ONE chat + optional media blobs at a time so 500MB+ exports report
   // live progress and never freeze the UI before encoding begins.
   const loadSingleChatForExport = useCallback(async (id, { embedMedia = true, onMediaRead, shouldStop } = {}) => {
+    if (CENSORED_EXTRA_CHATS.some((c) => c.id === id)) return null;
     const session = sessionChats.find((c) => c.id === id);
     if (session) {
       const extraMap = sessionMediaRef.current.get(id);

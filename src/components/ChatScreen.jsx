@@ -1,6 +1,7 @@
 import { useState, useCallback, useRef, useEffect, useMemo, useDeferredValue } from 'react';
 import { ArrowLeft, Clock, ArrowRightLeft, Search, UserRound, ChevronDown, LayoutGrid, Download, Maximize2, Minimize2 } from 'lucide-react';
 import ChatView from './ChatView.jsx';
+import CensoredChatView from './CensoredChatView.jsx';
 import StatsBar from './StatsBar.jsx';
 import ChatToolbar from './ChatToolbar.jsx';
 import ChatMediaGrid from './ChatMediaGrid.jsx';
@@ -98,6 +99,14 @@ export default function ChatScreen({
     const index = findIndexAtOrAfter(messages, new Date(y, m - 1, d).getTime());
     chatRef.current?.scrollToIndex(index);
   }, [messages]);
+
+  if (active.censored) {
+    return (
+      <div className="flex h-full flex-col bg-ig-bg">
+        <CensoredChatView meta={meta} onBack={onBack} showBackAlways />
+      </div>
+    );
+  }
 
   return (
     <MediaContext value={active.media}>
