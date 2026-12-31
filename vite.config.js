@@ -27,8 +27,7 @@ const CSP = [
 // dist/_headers). The header CSP repeats the meta one and adds
 // frame-ancestors, which browsers ignore in a <meta> tag.
 const HEADERS = `/*
-  Content-Security-Policy: ${CSP}; frame-ancestors 'none'
-  X-Frame-Options: DENY
+  Content-Security-Policy: ${CSP}; frame-ancestors 'self' https://aistudio.google.com https://*.google.com https://*.run.app
   X-Content-Type-Options: nosniff
   Referrer-Policy: no-referrer
   Cross-Origin-Opener-Policy: same-origin
@@ -159,5 +158,13 @@ function serveAndCopyPromptMd() {
 
 export default defineConfig({
   base: './',
+  server: {
+    port: 3000,
+    host: true,
+  },
+  preview: {
+    port: 3000,
+    host: true,
+  },
   plugins: [react(), tailwindcss(), serveAndCopyFilesDir(), serveAndCopyPromptMd(), contentSecurityPolicy()],
 })

@@ -9,6 +9,7 @@ import ThemePicker from './components/ThemePicker.jsx';
 import InstaWebLayout from './components/InstaWebLayout.jsx';
 import ExportJsonModal from './components/ExportJsonModal.jsx';
 import DossierView from './components/DossierView.jsx';
+import FloatingSwitchPill from './components/FloatingSwitchPill.jsx';
 import ParseWorker from './workers/parseWorker.js?worker&inline';
 import { findSavedMatch, copyId, copyTitle } from './utils/library.js';
 import { loadCompiledExamples, loadSplitIndex } from './data/loadExamples.js';
@@ -965,6 +966,14 @@ export default function App() {
   const libraryChats = useMemo(() => {
     const seen = new Set();
     const out = [];
+    if (censoredExtrasActive) {
+      for (const extra of CENSORED_EXTRA_CHATS) {
+        if (!seen.has(extra.id)) {
+          seen.add(extra.id);
+          out.push(extra);
+        }
+      }
+    }
     for (const c of sessionChats) {
       seen.add(c.id);
       out.push({ ...chatMeta(c), unsaved: true });
@@ -979,14 +988,6 @@ export default function App() {
       if (!seen.has(r.id)) {
         seen.add(r.id);
         out.push({ ...r, unsaved: true });
-      }
-    }
-    if (censoredExtrasActive) {
-      for (const extra of CENSORED_EXTRA_CHATS) {
-        if (!seen.has(extra.id)) {
-          seen.add(extra.id);
-          out.push(extra);
-        }
       }
     }
     return out;
@@ -1035,6 +1036,31 @@ export default function App() {
     }
     return { ...loaded.meta, messages: loaded.messages, media, mediaNames };
   }, [sessionChats, splitChats]);
+
+  // Lightweight loader for Mathi AI step-by-step reading & multi-chat searching.
+  const loadChatMessagesForAi = useCallback(async (id) => {
+    const censoredEntry = censoredExtrasActive
+      ? CENSORED_EXTRA_CHATS.find((c) => c.id === id)
+      : null;
+    if (censoredEntry) {
+      return { meta: censoredEntry, messages: [], censored: true };
+    }
+
+    const session = sessionChats.find((c) => c.id === id);
+    if (session) {
+      return { meta: chatMeta(session), messages: session.messages || [], censored: false };
+    }
+
+    const remoteEntry = splitChats.find((c) => c.id === id);
+    if (remoteEntry) {
+      const loadedRemote = await loadSplitChat(remoteEntry);
+      return { meta: loadedRemote.meta, messages: loadedRemote.messages || [], censored: false };
+    }
+
+    const loaded = await loadChat(id);
+    if (!loaded) return null;
+    return { meta: loaded.meta, messages: loaded.messages || [], censored: false };
+  }, [sessionChats, splitChats, censoredExtrasActive]);
 
   // Reads a single media blob on demand during progressive export so peak RAM
   // stays tiny even for 500MB+ backups.
@@ -1115,6 +1141,8 @@ export default function App() {
           bgProgress={bgProgress}
           onCancelBgLoad={bgProgress ? handleCancelBgLoad : null}
           error={error}
+          onOpenSummary={() => setShowDossier(true)}
+          onLoadChatMessages={loadChatMessagesForAi}
         />
         {exportModal}
       </>
@@ -1199,6 +1227,13 @@ export default function App() {
             onExportJson={libraryChats.length > 0 || feedMedia.length > 0 ? () => setExportModalOpen(true) : null}
           />
         </DropZone>
+        <FloatingSwitchPill
+          label="Summary"
+          onClick={() => setShowDossier(true)}
+          id="btn-open-summary-classic"
+          variant="summary"
+          bottomOffsetClass="bottom-[max(1rem,env(safe-area-inset-bottom,0px))]"
+        />
         {exportModal}
       </div>
     );
@@ -1223,6 +1258,15 @@ export default function App() {
         onSearchOpenChange={setSearchOpen}
         onSwitchToInstaUi={() => setInstaUi(true)}
         onExportJson={() => setExportModalOpen(true)}
+        availableChats={libraryChats}
+        onLoadChatMessages={loadChatMessagesForAi}
+      />
+      <FloatingSwitchPill
+        label="Summary"
+        onClick={() => setShowDossier(true)}
+        id="btn-open-summary-chat"
+        variant="summary"
+        bottomOffsetClass="bottom-[max(1rem,env(safe-area-inset-bottom,0px))]"
       />
       {exportModal}
     </>

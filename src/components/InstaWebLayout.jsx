@@ -28,6 +28,7 @@ import AskAiSheet from './AskAiSheet.jsx';
 import MathiAiRing from './MathiAiRing.jsx';
 import ThemePicker from './ThemePicker.jsx';
 import InstaFeed from './InstaFeed.jsx';
+import FloatingSwitchPill from './FloatingSwitchPill.jsx';
 import { MediaContext } from '../hooks/useMediaUrl.js';
 import { useFullscreen } from '../hooks/useFullscreen.js';
 import { avatarGradientFor, avatarInitial, findOwnerProfileBlob, findOwnerProfileUrl } from '../utils/avatar.js';
@@ -125,6 +126,8 @@ export default function InstaWebLayout({
   bgProgress,
   onCancelBgLoad,
   error,
+  onOpenSummary,
+  onLoadChatMessages,
 }) {
   const [tab, setTab] = useState('messages'); // 'home' | 'messages' | 'reels'
   const [sidebarSearch, setSidebarSearch] = useState('');
@@ -552,6 +555,8 @@ export default function InstaWebLayout({
                     history={standaloneAiHistory}
                     onHistoryChange={handleStandaloneHistoryChange}
                     onClose={() => setMathiStandaloneOpen(false)}
+                    availableChats={chatsList}
+                    onLoadChatMessages={onLoadChatMessages}
                   />
                 )}
                 {busy && !activeChat && !mathiStandaloneOpen && (
@@ -934,6 +939,33 @@ export default function InstaWebLayout({
             history={activeAiHistory}
             onHistoryChange={handleAiHistoryChange}
             onClose={() => setAskAiChatId(null)}
+            availableChats={chatsList}
+            onLoadChatMessages={onLoadChatMessages}
+          />
+        )}
+
+        {/* Hovering Summary pill to switch back to the Interactive Dossier */}
+        {onOpenSummary && (
+          <FloatingSwitchPill
+            label="Summary"
+            onClick={onOpenSummary}
+            id="btn-open-summary"
+            variant="summary"
+            isLoading={Boolean(bgProgress)}
+            progressPercent={(() => {
+              const m = String(bgProgress || '').match(/(\d{1,3})\s*%/);
+              return m ? Math.max(0, Math.min(100, Number.parseInt(m[1], 10))) : null;
+            })()}
+            statusText={(() => {
+              if (!bgProgress) return null;
+              const m = String(bgProgress).match(/(\d{1,3})\s*%/);
+              return m ? `${m[1]}%` : 'Syncing…';
+            })()}
+            bottomOffsetClass={
+              hideMobileNav
+                ? 'bottom-[max(1rem,env(safe-area-inset-bottom,0px))]'
+                : 'bottom-[calc(4.75rem+env(safe-area-inset-bottom,0px))]'
+            }
           />
         )}
       </div>

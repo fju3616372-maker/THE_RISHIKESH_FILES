@@ -32,6 +32,8 @@ export default function ChatScreen({
   onSearchOpenChange,
   onSwitchToInstaUi,
   onExportJson,
+  availableChats = [],
+  onLoadChatMessages,
 }) {
   const { meta } = active;
   const chatRef = useRef(null);
@@ -211,6 +213,8 @@ export default function ChatScreen({
             history={aiHistory}
             onHistoryChange={setAiHistory}
             onClose={() => setAskAiOpen(false)}
+            availableChats={availableChats}
+            onLoadChatMessages={onLoadChatMessages}
           />
         )}
       </div>

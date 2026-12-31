@@ -12,8 +12,12 @@ import {
   RefreshCw,
   FileText,
   ShieldAlert,
+  BookmarkCheck,
+  ChevronDown,
+  ChevronRight,
 } from 'lucide-react';
 import MathiAiRing from './MathiAiRing.jsx';
+import MathiStepBox from './MathiStepBox.jsx';
 import {
   AUTO_MODEL_MODE,
   DEFAULT_MODEL_LABEL,
@@ -25,19 +29,36 @@ import {
   readMathiSettings,
   writeMathiSettings,
 } from '../utils/mathiAi.js';
+import {
+  MATHI_AGENT_PROTOCOL_PROMPT,
+  parseAgentActions,
+  detectPendingAgentTag,
+  stripAgentXml,
+  readSavedSummaries,
+  saveSummaryEntry,
+  deleteSummaryEntry,
+  clearSavedSummaries,
+  formatSummariesForPrompt,
+  formatChatsCatalogForPrompt,
+  executeListChats,
+  executeReadChat,
+  executeSearchChats,
+} from '../utils/mathiAgent.js';
+
+const MAX_AGENT_STEPS = 8;
 
 const CHAT_STARTER_PROMPTS = [
-  'Summarize this chat',
-  'Key plans & dates',
-  'Funny or memorable moments',
-  'Who texts more?',
+  'Read & save a summary of this chat',
+  'Search this chat for plans & dates',
+  'Read the first 100 messages step by step',
+  'List all other chats in the archive',
 ];
 
 const STANDALONE_STARTER_PROMPTS = [
-  'Who are you, Mathi AI?',
-  'Give me a witty roast of group chats',
-  'Help me brainstorm trip ideas for Rishikesh',
-  'Write a quick reply to an awkward text',
+  'List all chats and summarize the archive',
+  'Search all chats for Rishikesh plans',
+  'Read the top chat step by step and save a summary',
+  'Check saved chat summaries',
 ];
 
 const QUICK_MODELS = [
@@ -51,10 +72,29 @@ const QUICK_MODELS = [
   { id: 'qwen-coder', label: 'qwen-coder' },
 ];
 
+function labelForPendingTag(tag) {
+  switch (tag) {
+    case 'list_chats':
+      return 'Preparing to list archive chats…';
+    case 'read_chat':
+      return 'Choosing chat range to read…';
+    case 'search_chats':
+      return 'Preparing multi-chat search…';
+    case 'save_summary':
+      return 'Writing summary to memory…';
+    case 'read_summaries':
+      return 'Checking saved summaries…';
+    case 'phase':
+      return 'Planning next phase…';
+    default:
+      return 'Working on next step…';
+  }
+}
+
 /**
- * Mathi AI (parody of Meta AI) interface.
- * Renders as a sheet/drawer inside a chat (`variant="sheet"`) OR as a full
- * pinned DM thread (`variant="pane"`) right inside the Messages inbox.
+ * Mathi AI (parody of Meta AI) interface with step-by-step XML agent actions,
+ * real-time token streaming, AI Studio-style phase progress box, and persistent
+ * summary memory across turns.
  */
 export default function AskAiSheet({
   meta = null,
@@ -63,13 +103,20 @@ export default function AskAiSheet({
   onHistoryChange,
   onClose,
   variant = 'sheet',
+  availableChats = [],
+  onLoadChatMessages = null,
 }) {
   const isChatScoped = Boolean(meta && Array.isArray(messages));
   const [input, setInput] = useState('');
   const [loading, setLoading] = useState(false);
   const [attemptLabel, setAttemptLabel] = useState('');
+  const [liveSteps, setLiveSteps] = useState([]);
+  const [streamingText, setStreamingText] = useState('');
+  const [activePhaseLabel, setActivePhaseLabel] = useState('');
   const [error, setError] = useState(null);
   const [settingsOpen, setSettingsOpen] = useState(false);
+  const [memoryDrawerOpen, setMemoryDrawerOpen] = useState(false);
+  const [savedSummaries, setSavedSummaries] = useState(readSavedSummaries);
   const [settings, setSettings] = useState(readMathiSettings);
   const [copiedId, setCopiedId] = useState(null);
   const [lastScope, setLastScope] = useState(null);
@@ -104,7 +151,7 @@ export default function AskAiSheet({
 
   useEffect(() => {
     listEndRef.current?.scrollIntoView({ behavior: 'smooth' });
-  }, [history.length, loading]);
+  }, [history.length, loading, liveSteps.length, streamingText]);
 
   useEffect(() => () => {
     abortRef.current?.abort();
@@ -137,6 +184,8 @@ export default function AskAiSheet({
     abortRef.current = null;
     setLoading(false);
     setAttemptLabel('');
+    setStreamingText('');
+    setActivePhaseLabel('');
   }, []);
 
   const handleSend = useCallback(async (rawText) => {
@@ -145,6 +194,10 @@ export default function AskAiSheet({
 
     setError(null);
     setInput('');
+    setLiveSteps([]);
+    setStreamingText('');
+    setActivePhaseLabel('Starting…');
+
     const userMsg = { id: `u-${Date.now()}`, role: 'user', text: prompt };
     const nextHistory = [...history, userMsg];
     onHistoryChange(nextHistory);
@@ -154,27 +207,35 @@ export default function AskAiSheet({
     setLoading(true);
     setAttemptLabel('Loading PROMPT.md…');
 
+    const accumulatedSteps = [];
+    const pushStep = (step) => {
+      accumulatedSteps.push(step);
+      setLiveSteps([...accumulatedSteps]);
+    };
+    const patchStep = (stepId, patch) => {
+      const idx = accumulatedSteps.findIndex((s) => s.id === stepId);
+      if (idx !== -1) {
+        accumulatedSteps[idx] = { ...accumulatedSteps[idx], ...patch };
+        setLiveSteps([...accumulatedSteps]);
+      }
+    };
+
     try {
-      // Always re-read PROMPT.md live so edits take effect immediately
       const latestPromptRes = await loadPromptMd(controller.signal);
       setPromptInfo({ text: latestPromptRes.text, loaded: latestPromptRes.loaded, checked: true });
 
       let chatContext = '';
       if (isChatScoped) {
-        const ctx = buildChatContext(meta, messages, prompt);
+        const ctx = buildChatContext(meta, messages, prompt, 8000);
         chatContext = ctx.contextText;
         setLastScope({ includedCount: ctx.includedCount, totalCount: ctx.totalCount });
       } else {
         setLastScope(null);
       }
 
-      const systemMessage = {
-        role: 'system',
-        content: composeMathiSystemPrompt({
-          promptMdText: latestPromptRes.text,
-          chatContext,
-        }),
-      };
+      const chatsCatalog = formatChatsCatalogForPrompt(availableChats, isChatScoped ? meta : null);
+      let currentSummaries = readSavedSummaries();
+      setSavedSummaries(currentSummaries);
 
       const recentTurns = nextHistory
         .slice(-10)
@@ -183,25 +244,266 @@ export default function AskAiSheet({
           content: item.text,
         }));
 
-      const reply = await askMathiAi({
-        messages: [systemMessage, ...recentTurns],
-        preferredModel: settings.preferredModel,
-        apiKey: settings.apiKey,
-        signal: controller.signal,
-        onAttempt: ({ provider, model, index, total }) => {
-          setAttemptLabel(`Trying ${model} · ${provider} (${index}/${total})…`);
-        },
-      });
+      const loopMessages = [...recentTurns];
+      let finalReplyMeta = { model: '', provider: '', fallbackUsed: false };
+      let finalDisplayText = '';
+      let summariesSavedCount = 0;
+      let stepSeq = 0;
+
+      for (let round = 1; round <= MAX_AGENT_STEPS; round++) {
+        if (controller.signal.aborted) {
+          throw new DOMException('Cancelled', 'AbortError');
+        }
+
+        const systemMessage = {
+          role: 'system',
+          content: composeMathiSystemPrompt({
+            promptMdText: latestPromptRes.text,
+            agentPrompt: MATHI_AGENT_PROTOCOL_PROMPT,
+            chatsCatalog,
+            summariesContext: formatSummariesForPrompt(currentSummaries),
+            chatContext,
+          }),
+        };
+
+        const phaseLabel = round === 1 ? 'Phase 1 · Thinking' : `Phase ${round} · Analyzing results`;
+        setActivePhaseLabel(phaseLabel);
+        setStreamingText('');
+
+        const reply = await askMathiAi({
+          messages: [systemMessage, ...loopMessages],
+          preferredModel: settings.preferredModel,
+          apiKey: settings.apiKey,
+          signal: controller.signal,
+          onAttempt: ({ provider, model, index, total }) => {
+            setAttemptLabel(`Trying ${model} · ${provider} (${index}/${total})…`);
+          },
+          onToken: (partialFull) => {
+            const visible = stripAgentXml(partialFull, { isStreaming: true });
+            setStreamingText(visible);
+            const pendingTag = detectPendingAgentTag(partialFull);
+            if (pendingTag) {
+              setActivePhaseLabel(labelForPendingTag(pendingTag));
+            } else if (visible) {
+              setActivePhaseLabel(round === 1 ? 'Streaming answer…' : `Phase ${round} · Streaming…`);
+            }
+          },
+        });
+
+        finalReplyMeta = {
+          model: reply.model,
+          provider: reply.provider,
+          fallbackUsed: reply.fallbackUsed,
+        };
+
+        const actions = parseAgentActions(reply.text);
+        const visibleText = stripAgentXml(reply.text, { isStreaming: false });
+
+        if (actions.length === 0) {
+          finalDisplayText = visibleText || reply.text.trim();
+          setStreamingText(finalDisplayText);
+          break;
+        }
+
+        const toolResults = [];
+        let currentPhaseTitle = `Phase ${round}`;
+        let needsFollowUpRound = false;
+
+        for (const action of actions) {
+          if (controller.signal.aborted) {
+            throw new DOMException('Cancelled', 'AbortError');
+          }
+
+          if (action.type === 'phase') {
+            currentPhaseTitle = action.title;
+            setActivePhaseLabel(action.title);
+            continue;
+          }
+
+          stepSeq += 1;
+          const stepId = `step-${Date.now()}-${stepSeq}`;
+
+          if (action.type === 'list_chats') {
+            pushStep({
+              id: stepId,
+              phase: currentPhaseTitle,
+              type: 'list_chats',
+              label: 'Listing archive chats…',
+              detail: '',
+              status: 'running',
+            });
+            const res = executeListChats(availableChats);
+            patchStep(stepId, {
+              label: res.label,
+              detail: res.detail,
+              status: res.ok ? 'done' : 'error',
+            });
+            toolResults.push(res.resultXml);
+            needsFollowUpRound = true;
+          } else if (action.type === 'read_chat') {
+            const target = action.name || action.id || meta?.title || 'chat';
+            const rangeNote = action.from || action.to ? ` (${action.from || 1}–${action.to || '…'})` : '';
+            setActivePhaseLabel(`Reading "${target}"${rangeNote}…`);
+            pushStep({
+              id: stepId,
+              phase: currentPhaseTitle,
+              type: 'read_chat',
+              label: `Reading "${target}"${rangeNote}`,
+              detail: 'Loading real messages…',
+              status: 'running',
+            });
+            try {
+              const res = await executeReadChat({
+                action,
+                availableChats,
+                loadChatMessages: onLoadChatMessages,
+                activeMeta: isChatScoped ? meta : null,
+                activeMessages: isChatScoped ? messages : null,
+              });
+              patchStep(stepId, {
+                label: res.label,
+                detail: res.detail,
+                status: res.ok ? 'done' : 'error',
+              });
+              toolResults.push(res.resultXml);
+            } catch (toolErr) {
+              patchStep(stepId, {
+                label: `Failed reading "${target}"`,
+                detail: toolErr?.message || 'Error loading chat',
+                status: 'error',
+              });
+              toolResults.push(`<tool_result tool="read_chat" error="load_failed">${toolErr?.message || 'Could not load chat.'}</tool_result>`);
+            }
+            needsFollowUpRound = true;
+          } else if (action.type === 'search_chats') {
+            const scopeDesc = action.chats?.length ? action.chats.join(', ') : 'all chats';
+            setActivePhaseLabel(`Searching "${action.query}" in ${scopeDesc}…`);
+            pushStep({
+              id: stepId,
+              phase: currentPhaseTitle,
+              type: 'search_chats',
+              label: `Searching "${action.query}"`,
+              detail: `Scanning ${scopeDesc}…`,
+              status: 'running',
+            });
+            try {
+              const res = await executeSearchChats({
+                action,
+                availableChats,
+                loadChatMessages: onLoadChatMessages,
+                activeMeta: isChatScoped ? meta : null,
+                activeMessages: isChatScoped ? messages : null,
+                signal: controller.signal,
+                onProgress: (curr, total, chatName) => {
+                  const progressMsg = `Scanning ${curr}/${total}: ${chatName}`;
+                  setActivePhaseLabel(progressMsg);
+                  patchStep(stepId, { detail: progressMsg });
+                },
+              });
+              patchStep(stepId, {
+                label: res.label,
+                detail: res.detail,
+                status: res.ok ? 'done' : 'error',
+              });
+              toolResults.push(res.resultXml);
+            } catch (toolErr) {
+              if (toolErr?.name === 'AbortError') throw toolErr;
+              patchStep(stepId, {
+                label: `Search failed: "${action.query}"`,
+                detail: toolErr?.message || 'Search error',
+                status: 'error',
+              });
+              toolResults.push(`<tool_result tool="search_chats" error="search_failed">${toolErr?.message || 'Search failed.'}</tool_result>`);
+            }
+            needsFollowUpRound = true;
+          } else if (action.type === 'save_summary') {
+            pushStep({
+              id: stepId,
+              phase: currentPhaseTitle,
+              type: 'save_summary',
+              label: `Saving summary · ${action.chat}${action.range && action.range !== 'overall' ? ` (${action.range})` : ''}`,
+              detail: 'Stored in AI memory context',
+              summaryText: action.text,
+              status: 'running',
+            });
+            const saved = saveSummaryEntry({
+              chatId: action.chatId || '',
+              chatTitle: action.chat,
+              range: action.range,
+              text: action.text,
+            });
+            currentSummaries = saved.summaries;
+            setSavedSummaries(currentSummaries);
+            if (saved.entry) {
+              summariesSavedCount += 1;
+              patchStep(stepId, {
+                label: `Saved summary · ${saved.entry.chatTitle}${saved.entry.range !== 'overall' ? ` (${saved.entry.range})` : ''}`,
+                detail: 'Kept in memory for future turns',
+                status: 'done',
+              });
+              toolResults.push(`<tool_result tool="save_summary" status="saved" chat="${saved.entry.chatTitle}" range="${saved.entry.range}">Summary saved to memory.</tool_result>`);
+            } else {
+              patchStep(stepId, {
+                label: 'Empty summary ignored',
+                detail: 'No text provided',
+                status: 'error',
+              });
+            }
+            if (!visibleText) needsFollowUpRound = true;
+          } else if (action.type === 'read_summaries') {
+            const filter = (action.chat || '').trim().toLowerCase();
+            const matches = filter
+              ? currentSummaries.filter((s) => s.chatTitle.toLowerCase().includes(filter))
+              : currentSummaries;
+            pushStep({
+              id: stepId,
+              phase: currentPhaseTitle,
+              type: 'read_summaries',
+              label: `Checked saved summaries (${matches.length})`,
+              detail: filter ? `Filter: "${action.chat}"` : 'Loaded cached summary memory',
+              status: 'done',
+            });
+            const xmlBody = matches.length > 0
+              ? matches.map((s) => `<summary chat="${s.chatTitle}" range="${s.range}">${s.text}</summary>`).join('\n')
+              : 'No saved summaries yet.';
+            toolResults.push(`<tool_result tool="read_summaries" count="${matches.length}">\n${xmlBody}\n</tool_result>`);
+            needsFollowUpRound = true;
+          }
+        }
+
+        if (!needsFollowUpRound) {
+          finalDisplayText = visibleText || 'Done — summary saved to memory.';
+          setStreamingText(finalDisplayText);
+          break;
+        }
+
+        if (round === MAX_AGENT_STEPS) {
+          finalDisplayText = visibleText || 'I reached the maximum number of steps for this turn. Here is what I gathered so far — ask me to continue if you want me to read more!';
+          setStreamingText(finalDisplayText);
+          break;
+        }
+
+        loopMessages.push({ role: 'assistant', content: reply.text });
+        loopMessages.push({
+          role: 'user',
+          content: [
+            toolResults.join('\n\n'),
+            'Continue to the next step if needed (e.g., read another range, save a <save_summary>, or search further). Otherwise write a clear final answer for the user with no tool XML tags.',
+          ].join('\n\n'),
+        });
+      }
 
       onHistoryChange([
         ...nextHistory,
         {
           id: `a-${Date.now()}`,
           role: 'assistant',
-          text: reply.text,
-          model: reply.model,
-          provider: reply.provider,
-          fallbackUsed: reply.fallbackUsed,
+          text: finalDisplayText,
+          model: finalReplyMeta.model,
+          provider: finalReplyMeta.provider,
+          fallbackUsed: finalReplyMeta.fallbackUsed,
+          steps: accumulatedSteps,
+          summariesSavedCount,
         },
       ]);
     } catch (err) {
@@ -214,8 +516,23 @@ export default function AskAiSheet({
       }
       setLoading(false);
       setAttemptLabel('');
+      setStreamingText('');
+      setActivePhaseLabel('');
+      setLiveSteps([]);
     }
-  }, [input, loading, history, onHistoryChange, isChatScoped, meta, messages, settings.preferredModel, settings.apiKey]);
+  }, [
+    input,
+    loading,
+    history,
+    onHistoryChange,
+    isChatScoped,
+    meta,
+    messages,
+    availableChats,
+    onLoadChatMessages,
+    settings.preferredModel,
+    settings.apiKey,
+  ]);
 
   const handleCopy = useCallback((id, text) => {
     if (!navigator.clipboard) return;
@@ -223,6 +540,14 @@ export default function AskAiSheet({
       setCopiedId(id);
       setTimeout(() => setCopiedId((cur) => (cur === id ? null : cur)), 1500);
     }).catch(() => {});
+  }, []);
+
+  const handleDeleteSummary = useCallback((id) => {
+    setSavedSummaries(deleteSummaryEntry(id));
+  }, []);
+
+  const handleClearSummaries = useCallback(() => {
+    setSavedSummaries(clearSavedSummaries());
   }, []);
 
   const activeModelBadge = settings.preferredModel && settings.preferredModel !== AUTO_MODEL_MODE
@@ -259,7 +584,7 @@ export default function AskAiSheet({
               <ArrowLeft size={20} />
             </button>
           )}
-          <span className="flex h-9 w-9 shrink-0 items-center justify-center rounded-full bg-ig-surface">
+          <span className="flex h-9 w-9 shrink-0 items-center justify-center rounded-full bg-ig-surface ring-1 ring-ig-border/60">
             <MathiAiRing size={26} />
           </span>
           <div className="min-w-0">
@@ -270,12 +595,26 @@ export default function AskAiSheet({
               </span>
             </div>
             <p className="truncate text-[11px] text-ig-text-tertiary">
-              {isChatScoped ? `${meta.title} · ${activeModelBadge}` : activeModelBadge}
+              {isChatScoped ? `${meta.title} · ${activeModelBadge}` : `${availableChats.length} chats · ${activeModelBadge}`}
             </p>
           </div>
         </div>
 
         <div className="flex shrink-0 items-center gap-0.5">
+          <button
+            type="button"
+            onClick={() => setMemoryDrawerOpen((v) => !v)}
+            className={`flex h-9 items-center gap-1 rounded-full px-2 text-[11px] font-semibold transition-colors ${
+              memoryDrawerOpen
+                ? 'bg-emerald-500/15 text-emerald-500'
+                : 'text-ig-text-secondary hover:bg-ig-surface-hover'
+            }`}
+            aria-label="Saved chat summaries memory"
+            title="Saved summaries kept in AI context"
+          >
+            <BookmarkCheck size={15} />
+            {savedSummaries.length > 0 && <span>{savedSummaries.length}</span>}
+          </button>
           <button
             type="button"
             onClick={() => setSettingsOpen((v) => !v)}
@@ -315,6 +654,59 @@ export default function AskAiSheet({
           )}
         </div>
       </header>
+
+      {/* Collapsible Saved Summaries Memory drawer */}
+      {memoryDrawerOpen && (
+        <div className="gpu-scroll max-h-60 shrink-0 overflow-y-auto border-b border-ig-border bg-ig-surface px-4 py-3 text-xs">
+          <div className="mb-2 flex items-center justify-between gap-2">
+            <span className="flex items-center gap-1.5 font-semibold text-ig-text-primary">
+              <BookmarkCheck size={14} className="text-emerald-500" />
+              Saved summaries in AI context ({savedSummaries.length})
+            </span>
+            {savedSummaries.length > 0 && (
+              <button
+                type="button"
+                onClick={handleClearSummaries}
+                className="text-[11px] font-semibold text-danger hover:underline"
+              >
+                Clear all
+              </button>
+            )}
+          </div>
+          {savedSummaries.length === 0 ? (
+            <p className="text-[11px] leading-relaxed text-ig-text-tertiary">
+              When Mathi AI reads chats step by step, it saves summaries here so future questions can reuse them without re-reading the same messages.
+            </p>
+          ) : (
+            <ul className="flex flex-col gap-2">
+              {savedSummaries.map((s) => (
+                <li
+                  key={s.id}
+                  className="rounded-xl border border-ig-border bg-ig-bg p-2.5"
+                >
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="truncate font-semibold text-ig-text-primary">
+                      {s.chatTitle}
+                      {s.range && s.range !== 'overall' ? ` · #${s.range}` : ''}
+                    </span>
+                    <button
+                      type="button"
+                      onClick={() => handleDeleteSummary(s.id)}
+                      className="shrink-0 text-ig-text-tertiary hover:text-danger"
+                      aria-label={`Remove summary for ${s.chatTitle}`}
+                    >
+                      <X size={13} />
+                    </button>
+                  </div>
+                  <p className="mt-1 whitespace-pre-wrap text-[11px] leading-relaxed text-ig-text-secondary">
+                    {s.text}
+                  </p>
+                </li>
+              ))}
+            </ul>
+          )}
+        </div>
+      )}
 
       {/* Collapsible router / PROMPT.md settings */}
       {settingsOpen && (
@@ -432,17 +824,37 @@ export default function AskAiSheet({
         </div>
       )}
 
+      {/* Compact memory indicator strip when summaries exist */}
+      {!memoryDrawerOpen && savedSummaries.length > 0 && (
+        <button
+          type="button"
+          onClick={() => setMemoryDrawerOpen(true)}
+          className="flex shrink-0 items-center justify-between gap-2 border-b border-ig-border/60 bg-emerald-500/5 px-4 py-1.5 text-[11px] font-medium text-emerald-600 transition-colors hover:bg-emerald-500/10 dark:text-emerald-400"
+        >
+          <span className="flex items-center gap-1.5 truncate">
+            <BookmarkCheck size={13} className="shrink-0" />
+            <span className="truncate">
+              {savedSummaries.length} saved summar{savedSummaries.length === 1 ? 'y' : 'ies'} in context
+            </span>
+          </span>
+          <span className="flex shrink-0 items-center gap-0.5 text-[10px]">
+            View
+            {memoryDrawerOpen ? <ChevronDown size={12} /> : <ChevronRight size={12} />}
+          </span>
+        </button>
+      )}
+
       {/* Messages area */}
       <div className="gpu-scroll min-h-0 flex-1 overflow-y-auto overscroll-contain px-4 py-3">
         {isChatScoped && lastScope && (
           <p className="mb-3 text-center text-[11px] text-ig-text-tertiary">
-            Reading {lastScope.includedCount.toLocaleString()} relevant messages of {lastScope.totalCount.toLocaleString()}
+            Loaded {lastScope.includedCount.toLocaleString()} of {lastScope.totalCount.toLocaleString()} messages (+ step-by-step full search)
           </p>
         )}
 
-        {history.length === 0 ? (
+        {history.length === 0 && !loading ? (
           <div className="mx-auto flex max-w-md flex-col items-center gap-4 py-6 text-center">
-            <div className="flex h-16 w-16 items-center justify-center rounded-full bg-ig-surface shadow-sm">
+            <div className="flex h-16 w-16 items-center justify-center rounded-full bg-ig-surface shadow-sm ring-1 ring-ig-border/60">
               <MathiAiRing size={44} />
             </div>
             <div>
@@ -451,8 +863,8 @@ export default function AskAiSheet({
               </p>
               <p className="mt-1 max-w-xs text-xs leading-relaxed text-ig-text-secondary">
                 {isChatScoped
-                  ? `Parody of Meta AI that reads ${meta.messageCount.toLocaleString()} messages in this chat and uses your root PROMPT.md.`
-                  : 'Parody of Meta AI wired to free keyless routers (LLM7.io, G4F, Pollinations, Kilo) and your root PROMPT.md.'}
+                  ? `Streams answers live, reads ranges step by step, searches across ${availableChats.length} chats, and saves summaries into memory.`
+                  : `Can browse all ${availableChats.length} loaded chats step by step, search full archives, stream replies live, and keep summaries in context.`}
               </p>
             </div>
             <div className="flex flex-wrap justify-center gap-2">
@@ -475,6 +887,9 @@ export default function AskAiSheet({
                 key={item.id}
                 className={`flex flex-col ${item.role === 'user' ? 'items-end' : 'items-start'}`}
               >
+                {item.role === 'assistant' && Array.isArray(item.steps) && item.steps.length > 0 && (
+                  <MathiStepBox steps={item.steps} isRunning={false} />
+                )}
                 <div
                   className={`max-w-[88%] whitespace-pre-wrap break-words rounded-2xl px-3.5 py-2.5 text-sm leading-relaxed ${
                     item.role === 'user'
@@ -505,13 +920,29 @@ export default function AskAiSheet({
                 )}
               </div>
             ))}
-          </div>
-        )}
 
-        {loading && (
-          <div className="mx-auto mt-3 flex max-w-2xl items-center gap-2 text-xs text-ig-text-secondary">
-            <MathiAiRing size={16} className="animate-spin" />
-            <span className="truncate">{attemptLabel || 'Thinking…'}</span>
+            {/* Live step tracker + real-time streaming response */}
+            {loading && (
+              <div className="flex flex-col items-start">
+                <MathiStepBox
+                  steps={liveSteps}
+                  isRunning
+                  activePhaseLabel={activePhaseLabel || attemptLabel || 'Thinking…'}
+                  defaultOpen
+                />
+                {streamingText ? (
+                  <div className="max-w-[88%] whitespace-pre-wrap break-words rounded-2xl border border-ig-border bg-ig-surface px-3.5 py-2.5 text-sm leading-relaxed text-ig-text-primary">
+                    {streamingText}
+                    <span className="ml-0.5 inline-block h-3.5 w-1.5 animate-pulse rounded-xs bg-accent align-middle" aria-hidden="true" />
+                  </div>
+                ) : (
+                  <div className="mt-1 flex items-center gap-2 px-1 text-xs text-ig-text-secondary">
+                    <MathiAiRing size={16} className="animate-spin" />
+                    <span className="truncate">{attemptLabel || activePhaseLabel || 'Thinking…'}</span>
+                  </div>
+                )}
+              </div>
+            )}
           </div>
         )}
 
@@ -537,7 +968,7 @@ export default function AskAiSheet({
           type="text"
           value={input}
           onChange={(e) => setInput(e.target.value)}
-          placeholder={isChatScoped ? 'Ask Mathi AI about this chat…' : 'Message Mathi AI…'}
+          placeholder={isChatScoped ? 'Ask Mathi AI about this chat or all chats…' : 'Message Mathi AI or ask to search chats…'}
           className="min-h-11 flex-1 rounded-full border border-ig-border bg-ig-surface px-4 text-sm text-ig-text-primary placeholder:text-ig-text-tertiary focus:border-accent focus:outline-none"
           aria-label="Message Mathi AI"
         />

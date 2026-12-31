@@ -174,11 +174,29 @@ export async function fetchLlm7Models(signal) {
  * Combines the built-in Mathi AI grounding prompt, live standalone `PROMPT.md`,
  * and optional real chat excerpts into a single clean system message.
  */
-export function composeMathiSystemPrompt({ promptMdText = '', chatContext = '' } = {}) {
+export function composeMathiSystemPrompt({
+  promptMdText = '',
+  chatContext = '',
+  agentPrompt = '',
+  chatsCatalog = '',
+  summariesContext = '',
+} = {}) {
   const sections = [BASE_MATHI_PROMPT];
   const custom = (promptMdText || '').trim();
   if (custom) {
     sections.push(`Standalone instructions from PROMPT.md:\n${custom}`);
+  }
+  const agent = (agentPrompt || '').trim();
+  if (agent) {
+    sections.push(agent);
+  }
+  const catalog = (chatsCatalog || '').trim();
+  if (catalog) {
+    sections.push(catalog);
+  }
+  const summaries = (summariesContext || '').trim();
+  if (summaries) {
+    sections.push(summaries);
   }
   const context = (chatContext || '').trim();
   if (context) {
@@ -369,9 +387,69 @@ function buildOrderedChain(preferredModel) {
   return [customFirst, ...FREE_AI_CHAIN];
 }
 
+function extractDeltaText(chunk) {
+  const delta = chunk?.choices?.[0]?.delta?.content;
+  if (typeof delta === 'string') return delta;
+  if (Array.isArray(delta)) {
+    return delta
+      .map((part) => (typeof part === 'string' ? part : (part?.text || '')))
+      .join('');
+  }
+  const msgContent = chunk?.choices?.[0]?.message?.content;
+  if (typeof msgContent === 'string') return msgContent;
+  const legacyText = chunk?.choices?.[0]?.text;
+  if (typeof legacyText === 'string') return legacyText;
+  return '';
+}
+
+async function readSseStream(response, onToken) {
+  const reader = response.body.getReader();
+  const decoder = new TextDecoder();
+  let buffer = '';
+  let fullText = '';
+  let reportedModel = '';
+
+  const processLine = (rawLine) => {
+    const line = rawLine.trim();
+    if (!line || line.startsWith(':')) return;
+    if (!line.startsWith('data:')) return;
+    const payload = line.slice(5).trim();
+    if (!payload || payload === '[DONE]') return;
+    try {
+      const parsed = JSON.parse(payload);
+      if (parsed?.model && !reportedModel) reportedModel = parsed.model;
+      const delta = extractDeltaText(parsed);
+      if (delta) {
+        fullText += delta;
+        onToken?.(fullText, delta);
+      }
+    } catch {
+      // Ignore partial or non-JSON keepalive lines
+    }
+  };
+
+  while (true) {
+    const { done, value } = await reader.read();
+    if (done) break;
+    buffer += decoder.decode(value, { stream: true });
+    const lines = buffer.split(/\r?\n/);
+    buffer = lines.pop() ?? '';
+    for (const line of lines) {
+      processLine(line);
+    }
+  }
+  if (buffer.trim()) {
+    processLine(buffer);
+  }
+
+  return { text: fullText.trim(), model: reportedModel };
+}
+
 /**
  * Walks the free keyless AI router chain automatically on rate limits,
  * server errors, auth walls, empty replies, or network/CORS failures.
+ * Streams tokens in real time when `onToken` is provided, with seamless
+ * fallback to non-streaming JSON if a provider doesn't support SSE.
  */
 export async function askMathiAi({
   messages,
@@ -379,6 +457,7 @@ export async function askMathiAi({
   apiKey = '',
   signal,
   onAttempt,
+  onToken,
 }) {
   if (!Array.isArray(messages) || messages.length === 0) {
     throw new Error('No messages to send to Mathi AI.');
@@ -387,6 +466,85 @@ export async function askMathiAi({
   const chain = buildOrderedChain(preferredModel);
   const trimmedUserKey = (apiKey || '').trim();
   const attemptedErrors = [];
+  const wantsStream = typeof onToken === 'function';
+
+  const requestOnce = async (ep, headers, useStream) => {
+    const response = await fetch(ep.url, {
+      method: 'POST',
+      headers,
+      body: JSON.stringify({
+        model: ep.model,
+        messages,
+        temperature: 0.5,
+        ...(useStream ? { stream: true } : {}),
+      }),
+      signal,
+    });
+
+    if (!response.ok) {
+      let detail = '';
+      try {
+        const errJson = await response.json();
+        detail = errJson?.error?.message || errJson?.message || '';
+      } catch {
+        // Ignore non-JSON error bodies
+      }
+      return {
+        ok: false,
+        status: response.status,
+        error: `HTTP ${response.status}${detail ? ` - ${detail}` : ''}`,
+      };
+    }
+
+    const contentType = (response.headers.get('content-type') || '').toLowerCase();
+    if (useStream && response.body && !contentType.includes('application/json')) {
+      const streamed = await readSseStream(response, onToken);
+      if (streamed.text) {
+        return { ok: true, text: streamed.text, model: streamed.model || ep.model };
+      }
+      return { ok: false, status: 200, error: 'empty stream response' };
+    }
+
+    const rawText = await response.text();
+    if (useStream && rawText.trimStart().startsWith('data:')) {
+      let acc = '';
+      let { model } = ep;
+      for (const rawLine of rawText.split(/\r?\n/)) {
+        const line = rawLine.trim();
+        if (!line.startsWith('data:')) continue;
+        const payload = line.slice(5).trim();
+        if (!payload || payload === '[DONE]') continue;
+        try {
+          const parsed = JSON.parse(payload);
+          if (parsed?.model) ({ model } = parsed);
+          const delta = extractDeltaText(parsed);
+          if (delta) acc += delta;
+        } catch {
+          // Ignore malformed SSE line
+        }
+      }
+      const trimmed = acc.trim();
+      if (trimmed) {
+        onToken?.(trimmed, trimmed);
+        return { ok: true, text: trimmed, model };
+      }
+      return { ok: false, status: 200, error: 'empty SSE response' };
+    }
+
+    let data;
+    try {
+      data = JSON.parse(rawText);
+    } catch {
+      return { ok: false, status: 200, error: 'invalid JSON response' };
+    }
+
+    const text = extractReplyText(data);
+    if (!text) {
+      return { ok: false, status: 200, error: 'empty response' };
+    }
+    onToken?.(text, text);
+    return { ok: true, text, model: data?.model || ep.model };
+  };
 
   for (let i = 0; i < chain.length; i++) {
     if (signal?.aborted) {
@@ -410,39 +568,21 @@ export async function askMathiAi({
     }
 
     try {
-      const response = await fetch(ep.url, {
-        method: 'POST',
-        headers,
-        body: JSON.stringify({
-          model: ep.model,
-          messages,
-          temperature: 0.5,
-        }),
-        signal,
-      });
-
-      if (!response.ok) {
-        let detail = '';
-        try {
-          const errJson = await response.json();
-          detail = errJson?.error?.message || errJson?.message || '';
-        } catch {
-          // Ignore non-JSON error bodies
-        }
-        attemptedErrors.push(`${ep.provider} (${ep.model}): HTTP ${response.status}${detail ? ` - ${detail}` : ''}`);
-        continue;
+      let res = await requestOnce(ep, headers, wantsStream);
+      // If streaming failed on a model/gateway quirk before returning content, retry non-streaming once.
+      if (!res.ok && wantsStream && (res.status === 400 || res.status === 422 || res.error.includes('empty'))) {
+        if (signal?.aborted) throw new DOMException('Cancelled', 'AbortError');
+        res = await requestOnce(ep, headers, false);
       }
 
-      const data = await response.json();
-      const text = extractReplyText(data);
-      if (!text) {
-        attemptedErrors.push(`${ep.provider} (${ep.model}): empty response`);
+      if (!res.ok) {
+        attemptedErrors.push(`${ep.provider} (${ep.model}): ${res.error}`);
         continue;
       }
 
       return {
-        text,
-        model: data?.model || ep.model,
+        text: res.text,
+        model: res.model,
         provider: ep.provider,
         endpoint: ep.url,
         fallbackUsed: i > 0,

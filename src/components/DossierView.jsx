@@ -22,10 +22,8 @@ import {
   Bike,
   CameraOff,
   Drama,
-  Loader2,
-  MessageCircle,
-  AlertCircle,
 } from 'lucide-react';
+import FloatingSwitchPill from './FloatingSwitchPill.jsx';
 import {
   DOSSIER_TABS,
   DOSSIER_CAST,
@@ -1122,38 +1120,16 @@ export default function DossierView({
       </div>
 
       {/* Hovering "See full chats" Pill Button (mobile bottom above nav, desktop bottom-right) */}
-      <div className="pointer-events-none fixed inset-x-0 bottom-[calc(4.75rem+env(safe-area-inset-bottom,0px))] z-40 flex justify-center px-4 lg:inset-x-auto lg:bottom-6 lg:right-6 lg:justify-end lg:px-0">
-        <button
-          type="button"
-          onClick={onSeeFullChats}
-          id="btn-see-full-chats"
-          className="pointer-events-auto relative flex min-h-12 items-center gap-2.5 overflow-hidden rounded-full border border-white/20 bg-gradient-to-r from-violet-600 via-fuchsia-600 to-rose-500 px-5 py-2.5 text-sm font-bold text-white shadow-[0_10px_30px_rgba(124,58,237,0.45)] transition hover:brightness-110 active:scale-95"
-          aria-live="polite"
-        >
-          {(isInitialLoading || isBgLoading) && (
-            <Loader2 className="h-4 w-4 shrink-0 animate-spin" aria-hidden="true" />
-          )}
-          {!isInitialLoading && !isBgLoading && isLoadError && (
-            <AlertCircle className="h-4 w-4 shrink-0" aria-hidden="true" />
-          )}
-          {!isInitialLoading && !isBgLoading && !isLoadError && (
-            <MessageCircle className="h-4 w-4 shrink-0" aria-hidden="true" />
-          )}
-          <span className="whitespace-nowrap">See full chats</span>
-          {pillStatusText && (
-            <span className="shrink-0 rounded-full bg-black/25 px-2 py-0.5 text-[11px] font-extrabold tabular-nums">
-              {pillStatusText}
-            </span>
-          )}
-          {(isInitialLoading || isBgLoading) && (
-            <span
-              className="absolute bottom-0 left-0 h-[3px] bg-white/80 transition-[width] duration-200"
-              style={{ width: `${rawPct !== null ? Math.max(8, rawPct) : 35}%` }}
-              aria-hidden="true"
-            />
-          )}
-        </button>
-      </div>
+      <FloatingSwitchPill
+        label="See full chats"
+        onClick={onSeeFullChats}
+        id="btn-see-full-chats"
+        variant="chats"
+        isLoading={isInitialLoading || isBgLoading}
+        isError={isLoadError}
+        progressPercent={rawPct}
+        statusText={pillStatusText}
+      />
 
       {/* Mobile Bottom Navigation Bar */}
       <nav className={`fixed inset-x-0 bottom-0 z-40 border-t pb-[env(safe-area-inset-bottom,0px)] shadow-[0_-6px_24px_rgba(0,0,0,0.2)] backdrop-blur-xl lg:hidden ${isDark ? 'border-white/10 bg-[#111118]/95' : 'border-slate-200 bg-white/95'}`}>
